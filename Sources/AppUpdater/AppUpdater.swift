@@ -221,6 +221,18 @@ public final class AppUpdater {
     /// Called on the main actor whenever `state` changes.
     public var onStateChange: (@MainActor (State) -> Void)?
 
+    /// Set to false when the host renders clickable update actions inside its own window.
+    /// Noninteractive progress and the release-notes popover still use the pill.
+    public var showsFloatingActions = true {
+        didSet { refreshPill() }
+    }
+
+    /// A window action has the same visibility as the clickable pill. The host may also expose `menuTitle`.
+    public var windowActionTitle: String? {
+        guard let content = pillContent(), content.clickable else { return nil }
+        return content.text
+    }
+
     /// Text for a menu item that mirrors the pill: "Restart to update", "Update failed. Retry" or "Update available",
     /// nil when there's nothing to do. `performPrimaryAction()` does what the pill's click does.
     public var menuTitle: String? {
@@ -876,7 +888,10 @@ public final class AppUpdater {
 
     // MARK: - Pill
 
-    private func refreshPill() { pill.set(pillContent()) }
+    private func refreshPill() {
+        let content = pillContent()
+        pill.set(!showsFloatingActions && content?.clickable == true ? nil : content)
+    }
 
     /// One pill at a time: an update in progress beats a failure someone asked about, which beats a flash, which beats "What's new".
     func pillContent() -> PillContent? {

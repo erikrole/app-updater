@@ -54,6 +54,26 @@ final class QuietUpdateTests: XCTestCase {
         XCTAssertNil(updater.menuTitle)
     }
 
+    func testHostWindowActionCanReplaceTheClickableFloatingPill() {
+        let updater = make()
+        updater.state = .ready(version: "2.1.0")
+        XCTAssertEqual(updater.pill.content?.text, "Restart to update")
+        updater.showsFloatingActions = false
+        XCTAssertNil(updater.pill.content)
+        XCTAssertEqual(updater.windowActionTitle, "Restart to update")
+        XCTAssertEqual(updater.menuTitle, "Restart to update")
+
+        updater.state = .updating(version: "2.1.0")
+        XCTAssertEqual(updater.pill.content?.text, "Updating")
+        XCTAssertNil(updater.windowActionTitle)
+        updater.state = .failed(message: "Nope")
+        XCTAssertNil(updater.windowActionTitle)
+        XCTAssertEqual(updater.menuTitle, "Update failed. Retry")
+        updater.showPreview(state: .failed(message: "Nope"))
+        XCTAssertEqual(updater.windowActionTitle, "Update failed. Retry")
+        XCTAssertNil(updater.pill.content)
+    }
+
     func testFailureIsSilentUntilSomeoneAsksButAlwaysMenuable() {
         let updater = make()
         updater.state = .failed(message: "Nope")
