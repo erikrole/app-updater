@@ -96,7 +96,7 @@ public final class AppUpdater {
         public var safeToExit: (@MainActor @Sendable () async -> Bool)?
         /// Set when `repository` holds releases for several apps (for example `erikrole/releases`): only tags that start with
         /// this prefix, such as `scratchpad-v1.5.0`, belong to this app. Checks then read the newest 100 releases instead of
-        /// `releases/latest`, and the rate-limit web fallback is not used.
+        /// `releases/latest`, falling back on HTTP 403/429 to public `/releases` tag discovery.
         public var tagPrefix: String?
         /// Optional per-app stable feed hosted on raw.githubusercontent.com.
         public var stableFeedURL: URL?
@@ -263,7 +263,8 @@ public final class AppUpdater {
         self.notesCache = NotesCache(bundleIdentifier: configuration.bundleIdentifier)
         self.fetch = { url in
             try await ReleaseFetcher.fetch(url, assetName: configuration.assetName,
-                userAgent: "\(configuration.bundleIdentifier)/\(configuration.currentVersion)")
+                userAgent: "\(configuration.bundleIdentifier)/\(configuration.currentVersion)",
+                tagPrefix: configuration.tagPrefix)
         }
         pill.anchorView = { [weak self] in self?.hostView }
         pill.accent = { [weak self] in self?.configuration.style.accentColor ?? .controlAccentColor }

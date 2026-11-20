@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Support public web `/releases` tag discovery fallback on HTTP 403/429 for shared-repository (`tagPrefix`) stable checks.
+- Preserve prerelease suffixes (such as `-beta.1`) in `NotesCache` filenames so beta and stable release notes never collide.
+- Let hosts render clickable update actions in their native windows (`showsFloatingActions`, `windowActionTitle`) and menus (`menuTitle`, `performMenuAction()`).
 - Check on launch, wake, reconnect and while running. Retry transient errors with backoff and retain update offers while a host is busy.
 - Keep the backup until a healthy startup. Add opt-in installation on ordinary quit and a verified companion recovery API.
 - Support per-app stable feeds, archive SHA-256 verification, macOS compatibility, local update status and an isolated release check.

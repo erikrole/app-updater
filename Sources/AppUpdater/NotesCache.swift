@@ -12,7 +12,7 @@ struct NotesCache: Sendable {
     }
 
     private func file(_ version: String) -> URL {
-        let safe = version.filter { $0.isNumber || $0 == "." }
+        let safe = version.filter { $0.isNumber || $0.isASCII && ($0.isLetter || $0 == "." || $0 == "-") }
         return directory.appending(path: "notes-\(safe).md")
     }
 

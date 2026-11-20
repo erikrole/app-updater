@@ -238,7 +238,8 @@ final class ReleaseValidationTests: XCTestCase {
     }
 
     @MainActor func testReleaseNotesOnlyExposeWebLinks() {
-        let text = ReleaseNotesRenderer.render("[Website](https://example.com) [Local](file:///tmp/test) [Command](shortcuts://run-shortcut)")
+        let text = ReleaseNotesRenderer.inline("[Website](https://example.com) [Local](file:///tmp/test) [Command](shortcuts://run-shortcut)",
+                                               font: .systemFont(ofSize: 12), color: .labelColor, style: NSParagraphStyle())
         var links: [URL] = []
         text.enumerateAttribute(.link, in: NSRange(location: 0, length: text.length)) { value, _, _ in
             if let url = value as? URL { links.append(url) }

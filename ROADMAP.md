@@ -24,5 +24,4 @@ Background-prompt validation: warnings-as-errors build/test passed (107 tests, 3
 
 The delivery work adds one shared automatic scheduler, opt-in install on ordinary quit, startup confirmation and
 rollback, local status reporting, optional cached per-app stable feeds, and a disposable signed-release verification
-tool. StatBar and Scratchpad are the initial hosts for native release acceptance. UpdateBar must route managed apps
-through their own updaters before the broader rollout.
+tool. Active macOS hosts (Fetch, Scratchpad, UpdateBar, StatBar, SnipBar, TVBar, Cutdown, and Tweaks) standardize on the 1.0 delivery and native window/menu action model, with public web rate-limit fallback for both single-app `/releases/latest` and shared-repository `tagPrefix` feeds.

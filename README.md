@@ -94,7 +94,7 @@ Preview the pill: `swift run UpdaterPreview --state updating|ready|available|fai
 
 New apps publish to the one public `erikrole/releases` repository instead of a `<name>-releases` repo each. Tag every release
 `<app>-vX.Y.Z` (for example `scratchpad-v1.5.1`) and set `tagPrefix: "scratchpad-"` with `repository: "erikrole/releases"`. Checks then list
-the newest 100 releases and pick this app's highest version that has the asset; production still ignores prereleases and betas. Publish with
+the newest 100 releases and pick this app's highest version that has the asset; production still ignores prereleases and betas. If GitHub's anonymous API quota is exhausted (HTTP 403/429), prefixed stable checks fall back to discovering the newest matching `<app>-vX.Y.Z` tag on the public `/releases` page and probing its asset with HEAD. Publish with
 `gh release create scratchpad-v1.5.1 Scratchpad.zip --repo erikrole/releases --latest=false` so no single app claims "Latest". An app moves
 over on its next release; installed copies follow once that release (still published to the old repo) reaches them.
 

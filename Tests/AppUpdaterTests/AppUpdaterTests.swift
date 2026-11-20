@@ -169,8 +169,8 @@ final class InstallerTests: XCTestCase {
 @MainActor
 final class RendererTests: XCTestCase {
     func testBulletsHeadingsAndBold() {
-        let text = ReleaseNotesRenderer.render("## Faster\n- One **bold** thing\n- Two").string
-        XCTAssertEqual(text, "Faster\n•  One bold thing\n•  Two")
+        let bullets = QuietNotes.bullets(from: "## Faster\n- One **bold** thing\n- Two").map(\.string)
+        XCTAssertEqual(bullets, ["One bold thing", "Two"])
     }
 }
 
@@ -219,7 +219,9 @@ final class NotesTests: XCTestCase {
         let cache = NotesCache(bundleIdentifier: "com.x.A", base: base)
         XCTAssertNil(cache.load(version: "1.0"))
         cache.save("hello", version: "1.0")
+        cache.save("beta notes", version: "1.0-beta.1")
         XCTAssertEqual(cache.load(version: "1.0"), "hello")
+        XCTAssertEqual(cache.load(version: "1.0-beta.1"), "beta notes")
         XCTAssertNil(cache.load(version: "1.1"))
     }
 }

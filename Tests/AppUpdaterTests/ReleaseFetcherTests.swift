@@ -138,6 +138,32 @@ private actor Server {
         XCTAssertNil(ReleaseFetcher.redirected(URLRequest(url: URL(string: "https://example.com/file")!), original: original))
     }
 
+    func testSharedReleasesTagPrefixFallsBackToPublicReleasesPageOnRateLimit() async throws {
+        let sharedURL = URL(string: "https://api.github.com/repos/erikrole/releases/releases?per_page=100")!
+        let html = """
+        <a href="/erikrole/releases/releases/tag/snipbar-v9.0.0">SnipBar</a>
+        <a href="/erikrole/releases/releases/tag/scratchpad-v1.6.6-beta.1">Scratchpad Beta</a>
+        <a href="/erikrole/releases/releases/tag/scratchpad-v1.6.5">Scratchpad 1.6.5</a>
+        <a href="/erikrole/releases/releases/tag/scratchpad-v1.6.6">Scratchpad 1.6.6</a>
+        """
+        let (data, code) = try await ReleaseFetcher.fetch(sharedURL, assetName: "Scratchpad.zip", userAgent: "Test", tagPrefix: "scratchpad-") { request in
+            let url = request.url!
+            if url.host == "api.github.com" {
+                return (Data("{}".utf8), reply(url, 403, headers: ["X-RateLimit-Remaining": "0"]))
+            }
+            if url.path == "/erikrole/releases/releases" {
+                return (Data(html.utf8), reply(url, 200))
+            }
+            let found = url.path == "/erikrole/releases/releases/download/scratchpad-v1.6.6/Scratchpad.zip"
+            return (Data(), reply(found ? URL(string: "https://release-assets.githubusercontent.com/test/scratchpad")! : url, found ? 200 : 404))
+        }
+        XCTAssertEqual(code, 200)
+        let release = try XCTUnwrap(ReleaseInfo.newest(inList: data, assetName: "Scratchpad.zip", allowPrerelease: false, tagPrefix: "scratchpad-"))
+        XCTAssertEqual(release.version, "1.6.6")
+        XCTAssertEqual(release.downloadURL.absoluteString, "https://github.com/erikrole/releases/releases/download/scratchpad-v1.6.6/Scratchpad.zip")
+        XCTAssertEqual(release.pageURL?.absoluteString, "https://github.com/erikrole/releases/releases/tag/scratchpad-v1.6.6")
+    }
+
     func testLiveFallbackWithoutAPIQuota() async throws {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["APPUPDATER_FALLBACK_LIVE"] == "1")
         let (data, _) = try await ReleaseFetcher.fetch(checkURL, assetName: "Fetch.dmg", userAgent: "AppUpdaterTests",
