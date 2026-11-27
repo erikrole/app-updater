@@ -13,6 +13,8 @@ All active macOS hosts require macOS 27; adoption work must retain that minimum.
 
 Further work to evaluate:
 
+- Pill polish left after the November 27, 2026 UI audit: animate resizes with `animator()` plus a label cross-fade, keyboard focus for the pill,
+  confirm text-size scaling, Increase Contrast/Reduce Transparency and notch placement, and regenerate `docs/quiet-updates/` screenshots.
 - CI runs the offline suite on the macOS 27 `xcode-27` image. Live download verification remains opt-in.
 
 Stable release checks now tolerate exhausted shared-network GitHub API quotas via verified public web discovery. Fetch adopts a compatibility backport on its e1f5004 pin; other hosts receive this change when they update their pins.

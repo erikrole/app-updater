@@ -101,12 +101,15 @@ final class QuietUpdateTests: XCTestCase {
         XCTAssertEqual(updater.failureCount(for: "2.1"), 0)
     }
 
-    func testBusyHostOnAManualCheckShowsTheReason() async {
+    func testBusyHostOnAManualCheckWaitsAndShowsTheReasonNotAFailure() async {
         let updater = make(busy: "Copying.")
         updater.startStaging(ReleaseInfo(version: "2.1", notes: "", downloadURL: URL(string: "https://github.com/a/b/A.dmg")!), visibleFailure: true)
         for _ in 0..<20 { await Task.yield() }
-        XCTAssertEqual(updater.state, .failed(message: "Copying."))
-        XCTAssertEqual(updater.pillContent()?.text, "Update failed. Retry")
+        XCTAssertEqual(updater.state, .available(version: "2.1"))
+        XCTAssertEqual(updater.holdReason, "Copying.")
+        XCTAssertEqual(updater.pillContent()?.text, "Update available")
+        XCTAssertEqual(updater.pillContent()?.hoverText, "Copying.")
+        XCTAssertEqual(updater.failureCount(for: "2.1"), 0)
     }
 
     func testRestartDoesNothingUnlessReady() {
@@ -162,7 +165,7 @@ final class QuietUpdateTests: XCTestCase {
         justUpdated(defaults)
         let updater = make(defaults: defaults)
         XCTAssertTrue(updater.showJustUpdated())
-        updater.pill.onNotesOpened?()
+        updater.pill.onNotesOpened?(true)
         XCTAssertNotNil(updater.activeWhatsNew(), "held while the popover is open")
         XCTAssertEqual(defaults.dictionary(forKey: AppUpdater.Keys.whatsNew)?["dismissed"] as? Bool, true)
         updater.pill.onNotesClosed?()
@@ -277,10 +280,86 @@ final class QuietUpdateTests: XCTestCase {
         let release = ReleaseInfo(version: "2.1", notes: "", downloadURL: URL(string: "https://github.com/a/b/A.dmg")!)
         updater.startStaging(release, visibleFailure: true)
         for _ in 0..<20 { await Task.yield() }
-        XCTAssertEqual(updater.state, .failed(message: "Copying."))
+        XCTAssertEqual(updater.state, .available(version: "2.1"))
         updater.performPrimaryAction()
-        XCTAssertEqual(updater.state, .updating(version: "2.1"), "a click on the failed pill starts over")
+        XCTAssertEqual(updater.state, .updating(version: "2.1"), "a click on the waiting pill starts over")
+        XCTAssertNil(updater.holdReason)
         for _ in 0..<20 { await Task.yield() }
-        XCTAssertEqual(updater.state, .failed(message: "Copying."))
+        XCTAssertEqual(updater.state, .available(version: "2.1"))
+        XCTAssertEqual(updater.holdReason, "Copying.")
+    }
+
+    func testHoveringOverWhatsNewIsOnlyAPeek() {
+        let defaults = testDefaults("QuietUpdateTests")
+        justUpdated(defaults)
+        let updater = make(defaults: defaults)
+        XCTAssertTrue(updater.showJustUpdated())
+        updater.pill.onNotesOpened?(false)
+        updater.pill.onNotesClosed?()
+        XCTAssertNotNil(updater.activeWhatsNew(), "a brief hover doesn't use up the notes")
+        XCTAssertNotEqual(defaults.dictionary(forKey: AppUpdater.Keys.whatsNew)?["dismissed"] as? Bool, true)
+    }
+
+    func testWhatsNewCanBeReopenedFromAMenuAfterItWasRead() {
+        let defaults = testDefaults("QuietUpdateTests")
+        justUpdated(defaults)
+        let updater = make(defaults: defaults)
+        XCTAssertTrue(updater.showJustUpdated())
+        updater.pill.onNotesOpened?(true)
+        updater.pill.onNotesClosed?()
+        XCTAssertNil(updater.pillContent())
+        XCTAssertEqual(updater.whatsNewTitle, "What's new")
+        updater.state = .ready(version: "3.0")
+        XCTAssertNil(updater.whatsNewTitle, "an update action comes first")
+    }
+
+    func testHiddenPillComesBackOnTheNextStateButMenusKeepTheAction() {
+        let updater = make()
+        updater.state = .ready(version: "2.1")
+        XCTAssertEqual(updater.pill.content?.text, "Restart to update")
+        updater.hidePillForNow()
+        XCTAssertNil(updater.pill.content)
+        XCTAssertEqual(updater.menuTitle, "Restart to update")
+        XCTAssertEqual(updater.windowActionTitle, "Restart to update")
+        updater.state = .available(version: "2.2")
+        XCTAssertEqual(updater.pill.content?.text, "Update available")
+    }
+
+    func testSkipFromThePillMenuForgetsTheOfferAndRemembersTheVersion() throws {
+        let defaults = testDefaults("QuietUpdateTests")
+        let updater = make(defaults: defaults)
+        let release = ReleaseInfo(version: "2.1", notes: "", downloadURL: URL(string: "https://github.com/a/b/A.dmg")!)
+        updater.handleAvailable(release, userInitiated: false, trigger: .launch)
+        XCTAssertEqual(updater.state, .available(version: "2.1"))
+        let menu = try XCTUnwrap(updater.pill.menuProvider?())
+        XCTAssertEqual(menu.items.map(\.title), ["Hide", "Skip This Version"])
+        let skip = try XCTUnwrap(menu.items.last)
+        _ = skip.target?.perform(skip.action, with: skip)
+        XCTAssertEqual(updater.state, .idle)
+        XCTAssertNil(updater.pill.content)
+        XCTAssertEqual(defaults.string(forKey: AppUpdater.Keys.skipped), "2.1")
+    }
+
+    func testAHostThatFreesUpClearsTheBusyReason() async {
+        let updater = make(busy: "Copying.")
+        let release = ReleaseInfo(version: "2.1", notes: "", downloadURL: URL(string: "https://github.com/a/b/A.dmg")!)
+        updater.startStaging(release, visibleFailure: true)
+        for _ in 0..<20 { await Task.yield() }
+        XCTAssertEqual(updater.holdReason, "Copying.")
+        let free = make()
+        free.state = .available(version: "2.1")
+        free.holdReason = "Copying."
+        free.handleAvailable(release, userInitiated: false, trigger: .launch)
+        XCTAssertNil(free.holdReason)
+        XCTAssertEqual(free.state, .available(version: "2.1"))
+    }
+
+    func testWhatsNewWaitsBehindAnUpdateAction() {
+        let defaults = testDefaults("QuietUpdateTests")
+        justUpdated(defaults)
+        let updater = make(defaults: defaults)
+        XCTAssertTrue(updater.showJustUpdated())
+        updater.state = .ready(version: "3.0")
+        XCTAssertEqual(updater.pillContent()?.text, "Restart to update")
     }
 }

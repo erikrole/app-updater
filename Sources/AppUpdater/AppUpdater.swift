@@ -203,6 +203,7 @@ public final class AppUpdater {
     @Observable @MainActor
     final class Presentation {
         var state: State = .idle
+        var holdReason: String?
     }
 
     private let presentation = Presentation()
@@ -213,10 +214,36 @@ public final class AppUpdater {
         set {
             guard newValue != presentation.state else { return }
             presentation.state = newValue
+            presentation.holdReason = nil
+            hiddenState = nil
             refreshPill()
+            updateDockBadge()
             onStateChange?(newValue)
             recordStatus()
         }
+    }
+
+    /// Why the update is waiting, in the host's words: its `busyReason` when a download or restart was held back, or
+    /// "Finish up in …" while a quit is waiting on the app. Nil otherwise. The pill shows it on hover; SwiftUI can observe it.
+    public internal(set) var holdReason: String? {
+        get { presentation.holdReason }
+        set {
+            guard newValue != presentation.holdReason else { return }
+            presentation.holdReason = newValue
+            refreshPill()
+        }
+    }
+
+    /// Opt in to badge the Dock icon while "Restart to update" is waiting. AppUpdater only clears a badge it set.
+    public var badgesDockTileWhenReady = false { didSet { updateDockBadge() } }
+    private var setDockBadge = false
+
+    private func updateDockBadge() {
+        var wanted = false
+        if badgesDockTileWhenReady, case .ready = state { wanted = true }
+        guard wanted != setDockBadge else { return }
+        NSApp.dockTile.badgeLabel = wanted ? "1" : nil
+        setDockBadge = wanted
     }
     /// Called on the main actor whenever `state` changes.
     public var onStateChange: (@MainActor (State) -> Void)?
@@ -255,6 +282,13 @@ public final class AppUpdater {
     private var terminateObserver: NSObjectProtocol?
     /// The What's new pill stays up while its popover is open, even after it was marked as seen.
     private var holdingWhatsNew = false
+    /// A hover that opens the notes only counts as read once they stay open this long.
+    static let whatsNewReadDelay: Duration = .seconds(3)
+    private var whatsNewReadTask: Task<Void, Never>?
+    /// The state whose clickable pill was hidden from the pill's menu. Any state change brings the pill back.
+    private var hiddenState: State?
+    /// The last step the install named, for the "Finish up in …" hold reason.
+    private var applyStatus: String?
     var previewWhatsNew: WhatsNew?
 
     public init(_ configuration: Configuration, defaults: UserDefaults = .standard) {
@@ -269,8 +303,9 @@ public final class AppUpdater {
         pill.anchorView = { [weak self] in self?.hostView }
         pill.accent = { [weak self] in self?.configuration.style.accentColor ?? .controlAccentColor }
         pill.onClick = { [weak self] in self?.performPrimaryAction() }
+        pill.menuProvider = { [weak self] in self?.pillMenu() }
         pill.notesProvider = { [weak self] in self?.notesPopoverContent() }
-        pill.onNotesOpened = { [weak self] in self?.whatsNewOpened() }
+        pill.onNotesOpened = { [weak self] deliberate in self?.whatsNewOpened(deliberate: deliberate) }
         pill.onNotesClosed = { [weak self] in self?.whatsNewClosed() }
         // A downloaded update that was never applied is just a leftover; the next launch sweeps it too.
         terminateObserver = NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
@@ -404,15 +439,41 @@ public final class AppUpdater {
     }
 
     /// Puts the pill in `state` without checking or installing anything, for previews. Clicking does nothing harmful: there is no download.
-    public func showPreview(state preview: State) {
+    /// `holdReason` previews a held-back update (shown on hover).
+    public func showPreview(state preview: State, holdReason: String? = nil) {
         previewWhatsNew = nil
         failureVisible = true
         self.state = preview
+        self.holdReason = holdReason
         refreshPill()
     }
 
-    /// Opens the "What's new" popover if a "What's new" pill is up (hover or click does the same).
-    public func openWhatsNew() { pill.showNotes() }
+    /// Shows the "Up to date" confirmation a manual check flashes, for previews.
+    public func showUpToDatePreview() {
+        previewWhatsNew = nil
+        flashPill("Up to date")
+    }
+
+    /// "What's new" while this version's notes can be opened from a menu (for example Help), even after the pill
+    /// was dismissed or expired; nil when there are no notes or an update action is up. Pair with `openWhatsNew()`.
+    public var whatsNewTitle: String? {
+        guard canShowWhatsNewPill, previewWhatsNew != nil || storedWhatsNew().map({ record in
+            record.version == configuration.currentVersion && QuietNotes.hasBullets(notesText(for: record))
+        }) == true else { return nil }
+        return "What's new"
+    }
+
+    /// Opens the "What's new" popover for this version, bringing the pill back if it was dismissed or expired.
+    public func openWhatsNew() {
+        guard whatsNewTitle != nil || pill.content?.opensNotes == true else { return }
+        let wasHolding = holdingWhatsNew
+        holdingWhatsNew = true
+        refreshPill()
+        if pill.content?.opensNotes != true || !pill.showNotes(deliberate: true), !pill.isPopoverShown {
+            holdingWhatsNew = wasHolding
+            refreshPill()
+        }
+    }
 
     /// What the pill's click does, for a menu item that mirrors it: restart when ready, retry after a failure,
     /// start the download when an update is available.
@@ -439,14 +500,23 @@ public final class AppUpdater {
         if pendingRelaunch?.helper != nil { Self.requestQuit(); return }
         guard case let .ready(version) = state, let prepared = held, applyTask == nil else { return }
         guard permits(prepared.release) else { clearOffer(); checkNow(); return }
-        // The host got busy since the download finished: stay ready and try again on the next click.
-        if let reason = configuration.busyReason() { Self.log.info("restart held back: \(reason, privacy: .public)"); return }
+        // The host got busy since the download finished: stay ready, say why on hover, and wait for the next click.
+        if let reason = configuration.busyReason() {
+            Self.log.info("restart held back: \(reason, privacy: .public)")
+            holdReason = reason
+            return
+        }
         held = nil
+        holdReason = nil
+        applyStatus = nil
         applyTask = Task { [weak self] in
             guard let self else { return }
             defer { self.applyTask = nil }
             do {
-                try await self.apply(prepared, status: { _ in }, quitPending: { self.state = .ready(version: version) })
+                try await self.apply(prepared, status: { [weak self] in self?.applyStatus = $0 }, quitPending: {
+                    self.state = .ready(version: version)
+                    self.holdReason = self.applyStatus
+                })
             } catch is CancellationError {
                 self.state = .idle
             } catch {
@@ -529,6 +599,8 @@ public final class AppUpdater {
             state = .failed(message: "Couldn't install \(release.version).")
         } else if configuration.busyReason() == nil {
             // Beta, or automatic updates are switched off: wait for a click instead of downloading.
+            holdReason = nil
+            guard state != .available(version: release.version) else { return }
             state = .available(version: release.version)
             emit(.shown, release, trigger: trigger ?? .launch)
         }
@@ -545,7 +617,7 @@ public final class AppUpdater {
             guard let self else { return }
             defer { self.stageTask = nil }
             do {
-                self.held = try await self.stage(release, progress: { _ in })
+                self.held = try await self.stage(release, progress: { [weak self] in self?.pill.setProgress($0) })
                 self.automaticSchedule?.downloadFinished()
                 self.state = .ready(version: release.version)
             } catch is CancellationError {
@@ -559,6 +631,13 @@ public final class AppUpdater {
                     self.pendingOffer = release
                     self.automaticSchedule?.retryAfterDownloadDeferral()
                     self.state = .idle
+                } else if let deferral = error as? UpdateInstaller.Failure, deferral.isDeferral {
+                    // The host was busy, nothing failed: keep the offer, say why on hover, and let the next check carry on.
+                    self.offeredVersions.remove(release.version)
+                    self.pendingOffer = release
+                    self.automaticSchedule?.retryAfterDownloadDeferral()
+                    self.state = .available(version: release.version)
+                    self.holdReason = deferral.message
                 } else {
                     self.state = .failed(message: error.localizedDescription)
                 }
@@ -787,14 +866,27 @@ public final class AppUpdater {
         return NotesPopoverContent(version: record.version, bullets: QuietNotes.bullets(from: record.notes), pageURL: page)
     }
 
-    private func whatsNewOpened() {
+    /// A click marks the notes read at once. A hover only peeks: they count as read once they stay open a few seconds.
+    private func whatsNewOpened(deliberate: Bool) {
         holdingWhatsNew = true
-        guard previewWhatsNew == nil, var record = storedWhatsNew() else { return }
+        whatsNewReadTask?.cancel()
+        guard !deliberate else { markWhatsNewRead(); return }
+        whatsNewReadTask = Task { [weak self] in
+            try? await Task.sleep(for: Self.whatsNewReadDelay)
+            guard !Task.isCancelled, let self, self.pill.isPopoverShown else { return }
+            self.markWhatsNewRead()
+        }
+    }
+
+    private func markWhatsNewRead() {
+        guard previewWhatsNew == nil, var record = storedWhatsNew(), !record.dismissed else { return }
         record.dismissed = true
         save(record)
     }
 
     private func whatsNewClosed() {
+        whatsNewReadTask?.cancel()
+        whatsNewReadTask = nil
         holdingWhatsNew = false
         previewWhatsNew = nil
         refreshPill()
@@ -891,7 +983,54 @@ public final class AppUpdater {
 
     private func refreshPill() {
         let content = pillContent()
-        pill.set(!showsFloatingActions && content?.clickable == true ? nil : content)
+        let hidden = content?.clickable == true && (!showsFloatingActions || hiddenState == state)
+        pill.set(hidden ? nil : content)
+    }
+
+    private var canShowWhatsNewPill: Bool {
+        switch state {
+        case .idle: true
+        case .failed: !failureVisible
+        case .updating, .ready, .available: false
+        }
+    }
+
+    /// Hides the floating pill until the state changes. "What's new" is marked read instead.
+    func hidePillForNow() {
+        if pill.content?.opensNotes == true {
+            markWhatsNewRead()
+            previewWhatsNew = nil
+        } else if pill.content?.clickable == true {
+            hiddenState = state
+        }
+        refreshPill()
+    }
+
+    /// The pill's right-click menu: hide it for now, or skip the offered version. Menus and the window action keep working.
+    private func pillMenu() -> NSMenu? {
+        let menu = NSMenu()
+        let actionable: Bool = switch state {
+        case .ready, .available: true
+        case .failed: failureVisible
+        case .idle, .updating: false
+        }
+        if actionable {
+            guard applyTask == nil, stageTask == nil else { return nil }
+            menu.addItem(ActionMenuItem("Hide") { [weak self] in self?.hidePillForNow() })
+            // Once the swap has happened ("Finish up in …"), skipping can no longer take it back.
+            if let release = currentRelease, pendingRelaunch == nil, !isInstalling {
+                menu.addItem(ActionMenuItem("Skip This Version") { [weak self] in
+                    guard let self, self.currentRelease == release else { return }
+                    self.skip(release)
+                    self.pendingOffer = nil
+                    self.clearOffer()
+                })
+            }
+        } else {
+            guard pill.content?.opensNotes == true else { return nil }
+            menu.addItem(ActionMenuItem("Hide") { [weak self] in self?.hidePillForNow() })
+        }
+        return menu
     }
 
     /// One pill at a time: an update in progress beats a failure someone asked about, which beats a flash, which beats "What's new".
@@ -899,17 +1038,20 @@ public final class AppUpdater {
         switch state {
         case let .updating(version):
             return PillContent(indicator: .spinner, text: "Updating", hoverText: "Installing v\(version)", clickable: false)
+        case let .ready(version) where applyTask != nil && holdReason == nil:
+            // The click was taken: show the install running instead of a button that seems to ignore it.
+            return PillContent(indicator: .spinner, text: "Updating", hoverText: "Installing v\(version)", clickable: false)
         case .ready:
-            return PillContent(indicator: .dot, text: "Restart to update", hoverText: nil, clickable: true)
+            return PillContent(indicator: .dot, text: "Restart to update", hoverText: holdReason, clickable: true)
         case .available:
-            return PillContent(indicator: .dot, text: "Update available", hoverText: nil, clickable: true)
+            return PillContent(indicator: .dot, text: "Update available", hoverText: holdReason, clickable: true)
         case .failed where failureVisible:
             return PillContent(indicator: .warning, text: "Update failed. Retry", hoverText: nil, clickable: true)
         case .failed, .idle:
             break
         }
         if let flash { return flash }
-        if activeWhatsNew() != nil { return PillContent(indicator: .dot, text: "What's new", hoverText: nil, clickable: false, opensNotes: true) }
+        if canShowWhatsNewPill, activeWhatsNew() != nil { return PillContent(indicator: .dot, text: "What's new", hoverText: nil, clickable: false, opensNotes: true) }
         return nil
     }
 
@@ -955,7 +1097,7 @@ public final class AppUpdater {
         let release: ReleaseInfo
     }
     private var held: Prepared?
-    private var applyTask: Task<Void, Never>?
+    private var applyTask: Task<Void, Never>? { didSet { refreshPill() } }
 
     func discardHeld() {
         guard let held else { return }
@@ -1112,4 +1254,19 @@ public final class AppUpdater {
         status("Finish up in \(configuration.displayName). The update opens as soon as it quits.")
         quitPending()
     }
+}
+
+/// A menu item that runs a closure, for the pill's right-click menu.
+@MainActor
+private final class ActionMenuItem: NSMenuItem {
+    private let handler: @MainActor () -> Void
+
+    init(_ title: String, handler: @escaping @MainActor () -> Void) {
+        self.handler = handler
+        super.init(title: title, action: #selector(run), keyEquivalent: "")
+        target = self
+    }
+    @available(*, unavailable) required init(coder: NSCoder) { fatalError() }
+
+    @objc private func run() { handler() }
 }

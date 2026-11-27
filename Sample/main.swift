@@ -2,8 +2,10 @@ import AppKit
 import AppUpdater
 
 // `swift run UpdaterPreview` opens a sample host window with the update pill (default: "What's new").
-//   --state updating|ready|available|failed|whatsnew|whatsnew-open|uptodate   which pill to show
-//   --dark                                                                   dark appearance
+//   --state updating|ready|available|busy|failed|whatsnew|whatsnew-open|uptodate   which pill to show
+//   --version 1.5.3                                                          the offered version (try a long one)
+//   --dark                                                                   dark appearance for the whole app
+//   --dark-window                                                            dark host window in a light app (the pill follows the window)
 //   --menubar                                                                anchor to a menu bar item instead of the window
 //   --render out.png                                                         save a composed screenshot of this app's windows (never the screen), then quit
 // `UpdaterPreview --e2e /path/to/Scratch.app` runs a real update of that copy of Offload.app from GitHub.
@@ -32,7 +34,8 @@ app.setActivationPolicy(.regular)
         content.addSubview(label)
         NSLayoutConstraint.activate([label.centerXAnchor.constraint(equalTo: content.centerXAnchor), label.centerYAnchor.constraint(equalTo: content.centerYAnchor)])
         window.contentView = content
-        if arguments.contains("--dark") { window.appearance = NSAppearance(named: .darkAqua) }
+        if arguments.contains("--dark") { NSApp.appearance = NSAppearance(named: .darkAqua) }
+        if arguments.contains("--dark-window") { window.appearance = NSAppearance(named: .darkAqua) }
         window.center()
         window.makeKeyAndOrderFront(nil)
         NSApp.activate()
@@ -75,8 +78,9 @@ app.setActivationPolicy(.regular)
         - The card list remembers the last camera you chose.
         - Fixed a crash when a card was ejected mid-copy.
         """
+        let version = value(after: "--version") ?? "1.5.3"
         let release = ReleaseInfo(
-            version: "1.5.3", notes: notes,
+            version: version, notes: notes,
             downloadURL: URL(string: "https://github.com/erikrole/offload-releases/releases/latest/download/Offload.dmg")!,
             pageURL: URL(string: "https://github.com/erikrole/offload-releases/releases"), date: Date()
         )
@@ -84,9 +88,11 @@ app.setActivationPolicy(.regular)
         Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(400))
             switch state {
-            case "updating": updater.showPreview(state: .updating(version: "1.5.3"))
-            case "ready": updater.showPreview(state: .ready(version: "1.5.3"))
-            case "available": updater.showPreview(state: .available(version: "1.5.3"))
+            case "updating": updater.showPreview(state: .updating(version: version))
+            case "ready": updater.showPreview(state: .ready(version: version))
+            case "available": updater.showPreview(state: .available(version: version))
+            case "busy": updater.showPreview(state: .available(version: version), holdReason: "Offload is busy with a copy.")
+            case "uptodate": updater.showUpToDatePreview()
             case "failed": updater.showPreview(state: .failed(message: "Couldn't download the update."))
             case "whatsnew-open":
                 updater.showPreview(release)
@@ -101,7 +107,7 @@ app.setActivationPolicy(.regular)
             let windows = NSApp.windows.filter { $0.isVisible && $0.frame.width > 20 }
             let union = windows.map(\.frame).reduce(NSRect.null) { $0.union($1) }.insetBy(dx: -24, dy: -24)
             let backdrop = NSWindow(contentRect: union, styleMask: .borderless, backing: .buffered, defer: false)
-            backdrop.backgroundColor = window.appearance?.name == .darkAqua ? NSColor(white: 0.12, alpha: 1) : NSColor(white: 0.92, alpha: 1)
+            backdrop.backgroundColor = window.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? NSColor(white: 0.12, alpha: 1) : NSColor(white: 0.92, alpha: 1)
             backdrop.level = .floating
             backdrop.hasShadow = false
             backdrop.setFrame(union, display: true)

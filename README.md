@@ -6,10 +6,14 @@ pill at the top-right of the app's window shows the progress. A detached helper 
 
 | Pill | Meaning |
 |---|---|
-| spinner **Updating** (hover: *Installing v1.5.3*) | downloading and verifying; fades into the next pill |
+| spinner **Updating** (hover: *Installing v1.5.3*) | downloading (a ring fills with the download), verifying, or installing after the restart click |
 | dot **Restart to update** | the update is verified and waiting; a click installs and relaunches. It never nags |
-| dot **What's new** | first launch after an update: hover or click opens a popover with 2 to 5 bullets from the release body and a *Full notes* link. Gone once opened or after 3 days; not shown when the release has no notes |
-| **Update failed. Retry** | shown after a manual check or a retry; at launch a failure is silent and retried at the next launch |
+| dot **Update available** (hover: the host's busy reason) | not downloaded yet (beta, auto-install off, or the host was busy); a click downloads |
+| dot **What's new** | first launch after an update: hover peeks, click opens a popover with 2 to 5 bullets from the release body and a *Full notes* link. Gone once clicked, open for 3 s, or after 3 days; not shown when the release has no notes. `whatsNewTitle` / `openWhatsNew()` reopen it from a menu |
+| **Update failed. Retry** | shown after a manual check or a retry; at launch a failure is silent and retried at the next launch. A busy host is never a failure |
+
+Right-click the pill for **Hide** (until the state changes; menus and window actions keep working) and **Skip This Version**.
+The pill follows the host window's appearance, uses Liquid Glass, announces changes to VoiceOver and is a button only when a click does something.
 
 Screenshots: [updating](docs/quiet-updates/updating.png), [restart](docs/quiet-updates/ready.png),
 [what's new](docs/quiet-updates/whatsnew-open.png) ([dark](docs/quiet-updates/whatsnew-open-dark.png)), [failed](docs/quiet-updates/failed.png).
@@ -43,8 +47,10 @@ Optional configuration (all have defaults):
   With it off, or for a beta, the pill reads "Update available" and a click starts the download. A busy host can offer the update when work finishes;
   a version that failed twice stops downloading by itself (retry from the menu or the pill). A manual check always downloads.
 - `channel: { settings.beta ? .beta : .production }` picks stable or beta releases.
-- `busyReason: { model.isCopying ? "Offload is busy with a copy." : nil }` holds the update back and shows the reason.
-  It is checked before the download and again right before the swap.
+- `busyReason: { model.isCopying ? "Offload is busy with a copy." : nil }` holds the update back and shows the reason on hover
+  (also as the observable `holdReason`). It is checked before the download and again right before the swap. A held-back download
+  waits as "Update available" and continues at the next automatic check; a held-back restart stays "Restart to update".
+- `badgesDockTileWhenReady = true` badges the Dock icon while "Restart to update" waits.
 - `fallbackNotes: "…"` is shown when a release has no notes and none were cached from an earlier fetch. Notes are cached
   per version in `~/Library/Caches/AppUpdater/<bundle id>/`, so the window is never empty.
 - `minimumCheckInterval` (default 1 hour), `teamID` (default `T26T3G8C7Q`), `displayName`, `bundleIdentifier`, `appURL`.
@@ -57,7 +63,7 @@ For release builds, pin a reviewed commit or tag in the host's package configura
 Updating this package's `main` does not update an already installed app: each host must resolve the new revision, pass its
 own checks, and ship a new build. See [the October 2026 audit](docs/audit-2026-10-23.md) for the original inventory and [host adoption verification](docs/adoption-2026-10-23.md) for the completed integrations.
 
-Preview the pill: `swift run UpdaterPreview --state updating|ready|available|failed|whatsnew|whatsnew-open` (`--dark`, `--menubar`,
+Preview the pill: `swift run UpdaterPreview --state updating|ready|available|busy|failed|uptodate|whatsnew|whatsnew-open` (`--version <v>`, `--dark`, `--dark-window`, `--menubar`,
 `--render out.png` saves a composed screenshot of the app's own windows).
 
 ## What it does

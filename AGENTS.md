@@ -9,7 +9,9 @@ Swift 6 package, macOS 26+, AppKit only, no third-party dependencies. `swift bui
 - `ReleaseInfo` parses GitHub's latest-release JSON; `AppUpdater` decides (rate limit, skip, version) and installs;
   `UpdateInstaller` downloads, verifies, swaps and relaunches; `PillController` (UpdatePill.swift) is the only UI: a quiet pill, no splash or modal.
   `AppUpdater.stage` downloads and verifies and holds the result; `apply` (the "Restart to update" click) swaps and relaunches. Nothing on disk changes before the click.
-  Failures are silent at launch; manual checks and retries show "Update failed. Retry". Keep copy to: Updating, Restart to update, What's new, Update failed. Retry.
+  Failures are silent at launch; manual checks and retries show "Update failed. Retry". Keep pill copy to: Updating, Restart to update, Update available, What's new, Update failed. Retry, Up to date, plus
+  the "Installing v…" hover and the host's own `busyReason` text as a hover. The pill's right-click menu is Hide and Skip This Version.
+  A busy host is a wait (`.available` + `holdReason`), never a failure. A hover on What's new is a peek; only a click or 3 s open marks it read.
 - Install logic derives from UpdateBar's `DMGInstaller` (Team ID T26T3G8C7Q). Keep the verify-before-swap and
   backup/rollback order; never install an unverified app.
 - `prepare` returns a verified staged app, work directory, and installation lease. Retain the lease through cleanup,

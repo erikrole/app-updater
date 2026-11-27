@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Pill UI/UX pass. A busy host now waits as "Update available" with its `busyReason` on hover (new observable `holdReason`)
+  instead of showing "Update failed. Retry", and continues at the next automatic check. **Host-visible:** a busy manual check
+  now yields `.available` + `holdReason`, not `.failed(message:)`. "Restart to update" shows "Updating" while the install runs,
+  and a held-back restart or a pending quit explains itself on hover.
+- The pill follows a host window's forced light/dark appearance, uses Liquid Glass, fills a progress ring during downloads,
+  tints on hover/press only when clickable, truncates long versions to the anchor's width and tracks moving subview anchors.
+- VoiceOver: state changes are announced; the pill is a button only when a click does something; its menu is reachable.
+- Right-click (or Control-click) the pill for Hide (until the state changes) and Skip This Version.
+- Hovering "What's new" is a peek; only a click or 3 s open marks it read. `whatsNewTitle` / `openWhatsNew()` reopen it from a menu.
+- Opt-in `badgesDockTileWhenReady`. Preview gains `--state busy|uptodate`, `--version`, a real `--dark` and `--dark-window`.
 - Support public web `/releases` tag discovery fallback on HTTP 403/429 for shared-repository (`tagPrefix`) stable checks.
 - Preserve prerelease suffixes (such as `-beta.1`) in `NotesCache` filenames so beta and stable release notes never collide.
 - Let hosts render clickable update actions in their native windows (`showsFloatingActions`, `windowActionTitle`) and menus (`menuTitle`, `performMenuAction()`).
