@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fix the pill staying attached to its host when it hides while the screen is locked or the window is occluded (the fade-out never completed); it now skips the fade then and has a timer fallback.
 - Pill UI/UX pass. A busy host now waits as "Update available" with its `busyReason` on hover (new observable `holdReason`)
   instead of showing "Update failed. Retry", and continues at the next automatic check. **Host-visible:** a busy manual check
   now yields `.available` + `holdReason`, not `.failed(message:)`. "Restart to update" shows "Updating" while the install runs,
