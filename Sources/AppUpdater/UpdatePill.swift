@@ -155,11 +155,18 @@ final class PillController: NSObject, NSPopoverDelegate {
             panel.orderOut(nil)
             panel.alphaValue = 1
         }
-        if Self.reduceMotion || !panel.isVisible { finish(); return }
+        // Core Animation does not run (or complete) animations for a window that is occluded, on a locked screen or
+        // offscreen, so a background check finishing overnight would leave the pill attached to its host after unlock.
+        // Skip the fade then, and back the completion handler with a timer in case it never fires.
+        if Self.reduceMotion || !panel.isVisible || !panel.occlusionState.contains(.visible) { finish(); return }
         NSAnimationContext.runAnimationGroup({ context in
             context.duration = 0.25
             panel.animator().alphaValue = 0
         }, completionHandler: { MainActor.assumeIsolated { finish() } })
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(600))
+            finish()
+        }
     }
 
     private func fadeIn() {
