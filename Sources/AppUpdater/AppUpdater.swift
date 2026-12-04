@@ -3,9 +3,10 @@ import os
 import Foundation
 import Observation
 
-/// Checks a GitHub releases repository for a newer build of this app and installs it quietly. There is no splash and no
-/// modal: a small pill at the top-right of the host window (or under its menu bar item) shows "Updating", then
+/// Checks a GitHub releases repository for a newer build of this app and installs it quietly. Updating shows no splash and
+/// no modal: a small pill at the top-right of the host window (or under its menu bar item) shows "Updating", then
 /// "Restart to update", and on the first launch of the new version a "What's new" pill with a few release-note bullets.
+/// After a major update (3.x → 4.0) a compact, non-modal What's new window shows the headline and highlights instead.
 ///
 ///     let updater = AppUpdater(.init(repository: "erikrole/offload-releases", assetName: "Offload.dmg"))
 ///     updater.hostView = window.contentView   // or statusItem.button for a menu bar app
@@ -45,6 +46,9 @@ public final class AppUpdater {
     /// default name is kept for source compatibility), or nothing at all (`.quiet`; the host can show its own note when it sees
     /// the `.installed` event).
     public enum PostUpdate: Sendable { case window, quiet }
+
+    /// How a major update's What's new is presented. See `Configuration.majorUpdates`.
+    public enum MajorUpdates: Sendable { case window, pill }
 
     /// Where the quiet update is. Hosts can mirror it in a menu (`menuTitle`, `performPrimaryAction()`).
     public enum State: Equatable, Sendable {
@@ -107,6 +111,13 @@ public final class AppUpdater {
         public var autoInstall: @Sendable () -> Bool
         /// Opt-in permission to apply a verified stable update on the next ordinary, host-approved quit.
         public var installOnQuit: @Sendable () -> Bool
+        /// How the first launch after a major update (4.x from 3.x) presents What's new: a compact window with a headline,
+        /// a few highlights and a "See all changes" disclosure (`.window`, the default), or the quiet pill like any other update.
+        /// Minor and patch updates always use the pill. `postUpdate: .quiet` turns both off.
+        public var majorUpdates: MajorUpdates
+        /// Release notes the app bundles for a version, in the release-body Markdown format, used before the downloaded
+        /// notes. Lets a major release ship its own headline and highlights. Return nil for versions you don't cover.
+        public var whatsNewNotes: (@Sendable (_ version: String) -> String?)?
 
         public init(
             repository: String,
@@ -128,6 +139,8 @@ public final class AppUpdater {
             tagPrefix: String? = nil,
             stableFeedURL: URL? = nil,
             installOnQuit: @escaping @Sendable () -> Bool = { false },
+            majorUpdates: MajorUpdates = .window,
+            whatsNewNotes: (@Sendable (_ version: String) -> String?)? = nil,
             onEvent: (@MainActor @Sendable (Event) -> Void)? = nil
         ) {
             self.postUpdate = postUpdate
@@ -136,6 +149,8 @@ public final class AppUpdater {
             self.channel = channel
             self.autoInstall = autoInstall
             self.installOnQuit = installOnQuit
+            self.majorUpdates = majorUpdates
+            self.whatsNewNotes = whatsNewNotes
             self.safeToExit = safeToExit
             self.onEvent = onEvent
             self.style = style
@@ -438,6 +453,18 @@ public final class AppUpdater {
         refreshPill()
     }
 
+    /// Opens "See all changes" in a previewed major What's new window.
+    public func showAllChangesPreview() {
+        if majorWindow?.isShowingAllChanges == false { majorWindow?.toggleNotes() }
+    }
+
+    /// Opens the major-update What's new window for a made-up release, to see how it looks. Nothing is saved.
+    public func showMajorPreview(_ release: ReleaseInfo) {
+        previewWhatsNew = WhatsNew(version: release.version, notes: release.notes, page: release.pageURL, shown: Date(),
+                                   dismissed: false, major: true)
+        presentMajorWhatsNew()
+    }
+
     /// Puts the pill in `state` without checking or installing anything, for previews. Clicking does nothing harmful: there is no download.
     /// `holdReason` previews a held-back update (shown on hover).
     public func showPreview(state preview: State, holdReason: String? = nil) {
@@ -465,6 +492,10 @@ public final class AppUpdater {
 
     /// Opens the "What's new" popover for this version, bringing the pill back if it was dismissed or expired.
     public func openWhatsNew() {
+        if previewWhatsNew?.major ?? storedWhatsNew()?.major == true, whatsNewTitle != nil {
+            presentMajorWhatsNew()
+            return
+        }
         guard whatsNewTitle != nil || pill.content?.opensNotes == true else { return }
         let wasHolding = holdingWhatsNew
         holdingWhatsNew = true
@@ -478,6 +509,11 @@ public final class AppUpdater {
     /// What the pill's click does, for a menu item that mirrors it: restart when ready, retry after a failure,
     /// start the download when an update is available.
     public func performPrimaryAction() {
+        // A major update's What's new pill (no window was up when it launched) opens the window.
+        if let content = pillContent(), content.clickable, content.text == "What's new" {
+            presentMajorWhatsNew()
+            return
+        }
         switch state {
         case .ready: restartToUpdate()
         case .failed: retry()
@@ -786,6 +822,7 @@ public final class AppUpdater {
     func showJustUpdated(now: Date = Date()) -> Bool {
         let current = configuration.currentVersion
         var record = storedWhatsNew()
+        let lastSeen = defaults.string(forKey: Keys.lastSeen)
         if let saved = defaults.dictionary(forKey: Keys.justUpdated), let version = saved["version"] as? String {
             defaults.removeObject(forKey: Keys.justUpdated)
             guard version == current else {
@@ -801,19 +838,27 @@ public final class AppUpdater {
                 pageURL: (saved["page"] as? String).flatMap(URL.init(string:)),
                 date: saved["date"] as? Date
             )
-            emit(.installed, release, from: saved["from"] as? String ?? "")
-            record = WhatsNew(version: version, notes: release.notes, page: release.pageURL, shown: now, dismissed: false)
-        } else if let last = defaults.string(forKey: Keys.lastSeen), ReleaseInfo.isNewer(current, than: last), record?.version != current,
-                  let cached = notesCache.load(version: current) {
-            // Updated some other way (copied over by hand, say): the notes cached at the last check still tell what changed.
-            record = WhatsNew(version: current, notes: cached, page: nil, shown: now, dismissed: false)
+            let from = saved["from"] as? String
+            emit(.installed, release, from: from ?? "")
+            // The version it came from: the install record's, else the one last seen running. No evidence, no window.
+            let previous = from.flatMap { $0.isEmpty ? nil : $0 } ?? lastSeen
+            record = WhatsNew(version: version, notes: release.notes, page: release.pageURL, shown: now, dismissed: false,
+                              major: MajorUpdatePolicy.isMajorUpgrade(from: previous, to: version))
+        } else if let last = lastSeen, ReleaseInfo.isNewer(current, than: last), record?.version != current,
+                  let notes = configuration.whatsNewNotes?(current) ?? notesCache.load(version: current) {
+            // Updated some other way (copied over by hand, say): the app's own notes, or those cached at the last check,
+            // still tell what changed.
+            record = WhatsNew(version: current, notes: notes, page: nil, shown: now, dismissed: false,
+                              major: MajorUpdatePolicy.isMajorUpgrade(from: last, to: current))
         }
         defaults.set(current, forKey: Keys.lastSeen)
         // Quiet: no pill, and the launch check carries on as usual.
         guard configuration.postUpdate == .window else { return false }
         if let record { save(record) }
         refreshPill()
-        return activeWhatsNew(now: now) != nil
+        let active = activeWhatsNew(now: now)
+        if active?.major == true, configuration.majorUpdates == .window { scheduleMajorWhatsNew() }
+        return active != nil
     }
 
     // MARK: - What's new pill
@@ -827,17 +872,20 @@ public final class AppUpdater {
         var page: URL?
         var shown: Date
         var dismissed: Bool
+        /// The first launch of a new major version: presented in the What's new window instead of the popover.
+        var major = false
     }
 
     func storedWhatsNew() -> WhatsNew? {
         guard let saved = defaults.dictionary(forKey: Keys.whatsNew), let version = saved["version"] as? String,
               let shown = saved["shown"] as? Date else { return nil }
         return WhatsNew(version: version, notes: saved["notes"] as? String ?? "", page: (saved["page"] as? String).flatMap(URL.init(string:)),
-                        shown: shown, dismissed: saved["dismissed"] as? Bool ?? false)
+                        shown: shown, dismissed: saved["dismissed"] as? Bool ?? false, major: saved["major"] as? Bool ?? false)
     }
 
     private func save(_ record: WhatsNew) {
-        var saved: [String: Any] = ["version": record.version, "notes": record.notes, "shown": record.shown, "dismissed": record.dismissed]
+        var saved: [String: Any] = ["version": record.version, "notes": record.notes, "shown": record.shown,
+                                    "dismissed": record.dismissed, "major": record.major]
         if let page = record.page { saved["page"] = page.absoluteString }
         defaults.set(saved, forKey: Keys.whatsNew)
     }
@@ -852,8 +900,11 @@ public final class AppUpdater {
         return QuietNotes.hasBullets(record.notes) ? record : nil
     }
 
-    /// The release's own notes, else those cached for that version, else the host's fallback. No made-up text: no notes, no pill.
+    /// The app's bundled notes for that version, else the release's own, else those cached for that version, else the host's
+    /// fallback. No made-up text: no notes, no pill.
     private func notesText(for record: WhatsNew) -> String {
+        if let bundled = configuration.whatsNewNotes?(record.version)?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !bundled.isEmpty { return bundled }
         let own = record.notes.trimmingCharacters(in: .whitespacesAndNewlines)
         if !own.isEmpty { return own }
         if let cached = notesCache.load(version: record.version) { return cached }
@@ -890,6 +941,79 @@ public final class AppUpdater {
         holdingWhatsNew = false
         previewWhatsNew = nil
         refreshPill()
+    }
+
+    // MARK: - Major update window
+
+    private(set) var majorWindow: MajorWhatsNewWindowController?
+    private var majorPresentTask: Task<Void, Never>?
+    /// How long a launch waits for a host window before leaving the What's new pill (which opens the window) instead.
+    static let majorWindowWait: Duration = .seconds(10)
+
+    /// The host window to show the major What's new over: visible, not minimised, with no sheet or modal session up.
+    private func majorHostWindow() -> NSWindow? {
+        guard NSApp.modalWindow == nil else { return nil }
+        let candidates = [hostView?.window, NSApp.mainWindow, NSApp.keyWindow]
+            + NSApp.windows.filter { $0.isVisible && !($0 is NSPanel) && !($0 is MajorWhatsNewWindow) && $0.contentView != nil }
+        return candidates.compactMap { $0 }.first { window in
+            window.isVisible && !window.isMiniaturized && window.attachedSheet == nil && !window.isSheet
+                && !(window is NSPanel) && !(window is MajorWhatsNewWindow)
+        }
+    }
+
+    /// Waits briefly for the host's window, then shows the major What's new over it. A menu bar app or a login launch
+    /// with no window keeps the What's new pill, whose click opens the window.
+    private func scheduleMajorWhatsNew() {
+        majorPresentTask?.cancel()
+        majorPresentTask = Task { [weak self] in
+            let deadline = ContinuousClock.now.advanced(by: Self.majorWindowWait)
+            while !Task.isCancelled, ContinuousClock.now < deadline {
+                guard let self else { return }
+                if self.majorWindow != nil { return }
+                if self.activeWhatsNew()?.major != true { return }
+                if self.majorHostWindow() != nil { self.presentMajorWhatsNew(); return }
+                try? await Task.sleep(for: .milliseconds(250))
+            }
+        }
+    }
+
+    /// The major-update What's new window's content for the current record, or nil when there are no notes to show.
+    func majorContent() -> MajorReleaseContent? {
+        let record: WhatsNew?
+        if let preview = previewWhatsNew { record = preview }
+        else if let stored = storedWhatsNew(), stored.version == configuration.currentVersion { record = stored }
+        else { record = nil }
+        guard let record else { return nil }
+        return MajorReleaseContent(markdown: notesText(for: record))
+    }
+
+    /// Shows the major What's new window (or brings it forward). Marked read when it closes.
+    func presentMajorWhatsNew() {
+        majorPresentTask?.cancel()
+        majorPresentTask = nil
+        if let majorWindow {
+            majorWindow.window?.makeKeyAndOrderFront(nil)
+            return
+        }
+        let record = previewWhatsNew ?? storedWhatsNew()
+        guard let record, let content = majorContent() else { return }
+        pill.popoverClose()
+        let controller = MajorWhatsNewWindowController(
+            content: content, appName: configuration.displayName, version: record.version,
+            icon: configuration.style.icon, accent: configuration.style.accentColor,
+            pageURL: record.page ?? URL(string: "https://github.com/\(configuration.repository)/releases"))
+        controller.onClose = { [weak self] in
+            guard let self else { return }
+            self.majorWindow = nil
+            self.markWhatsNewRead()
+            self.holdingWhatsNew = false
+            self.previewWhatsNew = nil
+            self.refreshPill()
+        }
+        majorWindow = controller
+        holdingWhatsNew = true
+        refreshPill()
+        controller.show(over: majorHostWindow())
     }
 
     /// The relaunch helper that is waiting for this app to quit, with the folders it will swap.
@@ -997,7 +1121,7 @@ public final class AppUpdater {
 
     /// Hides the floating pill until the state changes. "What's new" is marked read instead.
     func hidePillForNow() {
-        if pill.content?.opensNotes == true {
+        if pill.content?.text == "What's new" {
             markWhatsNewRead()
             previewWhatsNew = nil
         } else if pill.content?.clickable == true {
@@ -1027,7 +1151,7 @@ public final class AppUpdater {
                 })
             }
         } else {
-            guard pill.content?.opensNotes == true else { return nil }
+            guard pill.content?.text == "What's new" else { return nil }
             menu.addItem(ActionMenuItem("Hide") { [weak self] in self?.hidePillForNow() })
         }
         return menu
@@ -1051,7 +1175,13 @@ public final class AppUpdater {
             break
         }
         if let flash { return flash }
-        if canShowWhatsNewPill, activeWhatsNew() != nil { return PillContent(indicator: .dot, text: "What's new", hoverText: nil, clickable: false, opensNotes: true) }
+        if canShowWhatsNewPill, majorWindow == nil, let record = activeWhatsNew() {
+            // A major update's pill opens the What's new window; any other opens the popover.
+            if record.major, configuration.majorUpdates == .window {
+                return PillContent(indicator: .dot, text: "What's new", hoverText: nil, clickable: true)
+            }
+            return PillContent(indicator: .dot, text: "What's new", hoverText: nil, clickable: false, opensNotes: true)
+        }
         return nil
     }
 

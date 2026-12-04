@@ -13,6 +13,9 @@ All active macOS hosts require macOS 27; adoption work must retain that minimum.
 
 Further work to evaluate:
 
+- Major-update What's new window (December 4, 2026): Offload 4.0 is the first intended consumer. Offload still builds
+  `7a9012d` plus a local patch (title bar update button), so adopting it means rebasing that patch onto main. Verify the
+  window on a real 3.8 → 4.0 install once Offload ships 4.0.
 - Pill polish left after the November 27, 2026 UI audit: animate resizes with `animator()` plus a label cross-fade, keyboard focus for the pill,
   confirm text-size scaling, Increase Contrast/Reduce Transparency and notch placement, and regenerate `docs/quiet-updates/` screenshots.
 - CI runs the offline suite on the macOS 27 `xcode-27` image. Live download verification remains opt-in.

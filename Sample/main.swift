@@ -2,7 +2,8 @@ import AppKit
 import AppUpdater
 
 // `swift run UpdaterPreview` opens a sample host window with the update pill (default: "What's new").
-//   --state updating|ready|available|busy|failed|whatsnew|whatsnew-open|uptodate   which pill to show
+//   --state updating|ready|available|busy|failed|whatsnew|whatsnew-open|uptodate|major|major-all   which pill (or the
+//                                                                        major-update What's new window, optionally with all changes open)
 //   --version 1.5.3                                                          the offered version (try a long one)
 //   --dark                                                                   dark appearance for the whole app
 //   --dark-window                                                            dark host window in a light app (the pill follows the window)
@@ -93,6 +94,25 @@ app.setActivationPolicy(.regular)
             case "available": updater.showPreview(state: .available(version: version))
             case "busy": updater.showPreview(state: .available(version: version), holdReason: "Offload is busy with a copy.")
             case "uptodate": updater.showUpToDatePreview()
+            case "major", "major-all":
+                let majorNotes = """
+                ## Photos and play-by-play, in one place
+                - **Photos workspace.** Cull, rate and name stills right next to your clips.
+                - **Sharper play-by-play matching.** Clips land on the right play more often, even when feeds run late.
+                - **Faster offloads.** Checksums now run while the next card copies.
+
+                ### All changes
+                - The card list remembers the last camera you chose.
+                - Fixed a crash when a card was ejected mid-copy.
+                - Fixed clip names that dropped a player's middle initial.
+                - Manual volleyball PDF imports can still miss rows (automatic feeds are unaffected).
+                """
+                updater.showMajorPreview(ReleaseInfo(version: value(after: "--version") ?? "4.0", notes: majorNotes,
+                                                     downloadURL: release.downloadURL, pageURL: release.pageURL, date: Date()))
+                if state == "major-all" {
+                    try? await Task.sleep(for: .milliseconds(300))
+                    updater.showAllChangesPreview()
+                }
             case "failed": updater.showPreview(state: .failed(message: "Couldn't download the update."))
             case "whatsnew-open":
                 updater.showPreview(release)

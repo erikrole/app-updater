@@ -1,8 +1,9 @@
 # AppUpdater
 
 A small, dependency-free AppKit updater for Erik's own macOS apps (Swift 6, macOS 26 or later). Apps check a public GitHub
-releases repository on launch and while running and, when there's an update, download it quietly. There is **no splash and no modal**: a small
-pill at the top-right of the app's window shows the progress. A detached helper handles relaunch and rollback.
+releases repository on launch and while running and, when there's an update, download it quietly. Updating never shows a splash or a modal: a small
+pill at the top-right of the app's window shows the progress. A detached helper handles relaunch and rollback. The one window
+is a compact, non-modal **What's new** on the first launch after a major update (see below).
 
 | Pill | Meaning |
 |---|---|
@@ -63,8 +64,34 @@ For release builds, pin a reviewed commit or tag in the host's package configura
 Updating this package's `main` does not update an already installed app: each host must resolve the new revision, pass its
 own checks, and ship a new build. See [the October 2026 audit](docs/audit-2026-10-23.md) for the original inventory and [host adoption verification](docs/adoption-2026-10-23.md) for the completed integrations.
 
-Preview the pill: `swift run UpdaterPreview --state updating|ready|available|busy|failed|uptodate|whatsnew|whatsnew-open` (`--version <v>`, `--dark`, `--dark-window`, `--menubar`,
+Preview the pill: `swift run UpdaterPreview --state updating|ready|available|busy|failed|uptodate|whatsnew|whatsnew-open|major|major-all` (`--version <v>`, `--dark`, `--dark-window`, `--menubar`,
 `--render out.png` saves a composed screenshot of the app's own windows).
+
+## Major updates: the What's new window
+
+The first launch after a major update (the first version number goes up, 3.8 → 4.0) opens a compact window over the app:
+the app icon, "What's new in <App> <version>", a short headline, up to five highlights, **Continue**, a quieter
+**See all changes** disclosure and a **Release notes** link. It is an ordinary window, never a sheet or modal, so restart,
+quit and install-on-quit guards behave as before. It takes focus only when the app is already active; with no host window
+(menu bar apps, login launches) the What's new pill stays up and its click opens the window. Closing it marks it read;
+`whatsNewTitle` / `openWhatsNew()` reopen it. Minor and patch updates keep the pill and popover.
+
+The content is the release body (or the app's bundled `whatsNewNotes`), in the format `scripts/release-notes.sh` writes:
+
+```markdown
+## Photos and play-by-play, in one place          ← headline (a first # or ## heading)
+- **Photos workspace.** Cull and name stills.     ← highlights: the bullets right under it, up to 5
+- **Sharper play-by-play matching.** …
+
+### All changes                                   ← everything from the next heading is behind "See all changes"
+- Fixed …
+```
+
+Without a headline the window says "<App> <version>"; without bullets under it the highlights are the first five bullets
+anywhere. Notes come from the host's `whatsNewNotes(version)`, then the release body, the notes cache, then `fallbackNotes`.
+No notes, no window. The previous version comes from the install record's `from`, else the last version seen running; with
+neither (a fresh install) it stays quiet. `majorUpdates: .pill` opts out; `postUpdate: .quiet` turns off both.
+Preview: `swift run UpdaterPreview --state major` (or `major-all`, `--dark`).
 
 ## What it does
 

@@ -219,7 +219,8 @@ final class PillController: NSObject, NSPopoverDelegate {
     /// app's own status item (so menu bar apps need no hostView).
     private func anchor() -> NSView? {
         if let view = anchorView(), view.window != nil { return view }
-        let windows = NSApp.windows.filter { $0 !== panel && $0.isVisible && !$0.isMiniaturized && !($0 is NSPanel) && $0.contentView != nil }
+        let windows = NSApp.windows.filter { $0 !== panel && $0.isVisible && !$0.isMiniaturized && !($0 is NSPanel)
+            && !($0 is MajorWhatsNewWindow) && $0.contentView != nil }
         let chosen = NSApp.mainWindow.flatMap { main in windows.first { $0 === main } }
             ?? NSApp.keyWindow.flatMap { key in windows.first { $0 === key } }
             ?? windows.first
@@ -307,6 +308,8 @@ final class PillController: NSObject, NSPopoverDelegate {
         onNotesOpened?(deliberate)
         return true
     }
+
+    func popoverClose() { popover?.close() }
 
     nonisolated func popoverDidClose(_ notification: Notification) {
         MainActor.assumeIsolated {

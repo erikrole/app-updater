@@ -24,19 +24,27 @@ final class QuietNotesTests: XCTestCase {
 final class QuietUpdateTests: XCTestCase {
     private let day: TimeInterval = 24 * 3600
 
-    private func make(version: String = "2.0", defaults: UserDefaults? = nil, fallback: String? = nil, busy: String? = nil) -> AppUpdater {
+    // The pill tests update from 1.0 to 2.0, a major step: they keep the pill unless a test asks for the window.
+    private func make(version: String = "2.0", defaults: UserDefaults? = nil, fallback: String? = nil, busy: String? = nil,
+                      major: AppUpdater.MajorUpdates = .pill, bundled: (@Sendable (String) -> String?)? = nil) -> AppUpdater {
         _ = NSApplication.shared
         let updater = AppUpdater(
             .init(repository: "a/b", assetName: "A.dmg", bundleIdentifier: "com.x.A.\(UUID().uuidString)",
                   appURL: FileManager.default.temporaryDirectory.appending(path: "Nope-\(UUID().uuidString).app"),
-                  currentVersion: version, busyReason: { busy }, fallbackNotes: fallback, autoInstall: { false }),
+                  currentVersion: version, busyReason: { busy }, fallbackNotes: fallback, autoInstall: { false },
+                  majorUpdates: major, whatsNewNotes: bundled),
             defaults: defaults ?? testDefaults("QuietUpdateTests"))
-        addTeardownBlock { updater.pill.set(nil) }
+        addTeardownBlock {
+            updater.pill.set(nil)
+            updater.majorWindow?.window?.close()
+        }
         return updater
     }
 
-    private func justUpdated(_ defaults: UserDefaults, notes: String = "- New thing\n- Another", version: String = "2.0") {
-        defaults.set(["version": version, "notes": notes, "from": "1.0", "page": "https://github.com/a/b/releases/tag/v2.0"], forKey: AppUpdater.Keys.justUpdated)
+    private func justUpdated(_ defaults: UserDefaults, notes: String = "- New thing\n- Another", version: String = "2.0", from: String? = "1.0") {
+        var saved: [String: Any] = ["version": version, "notes": notes, "page": "https://github.com/a/b/releases/tag/v2.0"]
+        if let from { saved["from"] = from }
+        defaults.set(saved, forKey: AppUpdater.Keys.justUpdated)
     }
 
     // MARK: Pill copy and states
@@ -361,5 +369,184 @@ final class QuietUpdateTests: XCTestCase {
         XCTAssertTrue(updater.showJustUpdated())
         updater.state = .ready(version: "3.0")
         XCTAssertEqual(updater.pillContent()?.text, "Restart to update")
+    }
+
+    // MARK: Major updates
+
+    private let majorNotes = """
+    ## Photos and play-by-play, in one place
+    - **Photos workspace.** Cull and name stills next to your clips.
+    - **Better play-by-play matching.** Clips land on the right play more often.
+    - Fixed a crash when a card was ejected mid-copy.
+
+    ### All changes
+    - The card list remembers the last camera.
+    - Checksums run while the next card copies.
+    """
+
+    func testMajorPolicyCountsOnlyAHigherFirstNumber() {
+        XCTAssertTrue(MajorUpdatePolicy.isMajorUpgrade(from: "3.8.0", to: "4.0.0"))
+        XCTAssertTrue(MajorUpdatePolicy.isMajorUpgrade(from: "v3.9", to: "4.0.0-beta.1"))
+        XCTAssertFalse(MajorUpdatePolicy.isMajorUpgrade(from: "4.0", to: "4.1"))
+        XCTAssertFalse(MajorUpdatePolicy.isMajorUpgrade(from: "4.0.0", to: "4.0.1"))
+        XCTAssertFalse(MajorUpdatePolicy.isMajorUpgrade(from: nil, to: "4.0.0"), "no evidence of a previous version")
+        XCTAssertFalse(MajorUpdatePolicy.isMajorUpgrade(from: "", to: "4.0.0"))
+    }
+
+    func testMajorContentReadsTheHeadlineHighlightsAndTheRest() throws {
+        let content = try XCTUnwrap(MajorReleaseContent(markdown: majorNotes))
+        XCTAssertEqual(content.headline, "Photos and play-by-play, in one place")
+        XCTAssertEqual(content.highlights.count, 3)
+        XCTAssertEqual(content.highlights.first, "**Photos workspace.** Cull and name stills next to your clips.")
+        let rest = try XCTUnwrap(content.fullNotes, "a later section opens See all changes")
+        XCTAssertTrue(rest.hasPrefix("### All changes"), "the highlights aren't repeated")
+        XCTAssertFalse(rest.contains("Photos workspace"))
+
+        // Today's release-notes.sh output: headline and bullets only, so nothing more to disclose.
+        let simple = try XCTUnwrap(MajorReleaseContent(markdown: "## Faster\n- One\n- Two"))
+        XCTAssertEqual(simple.highlights, ["One", "Two"])
+        XCTAssertNil(simple.fullNotes)
+
+        // No headline and a titled first section: highlights fall back to the first bullets anywhere.
+        let untitled = try XCTUnwrap(MajorReleaseContent(markdown: "### Fixes\n- A\n- B\n- C\n- D\n- E\n- F"))
+        XCTAssertNil(untitled.headline)
+        XCTAssertEqual(untitled.highlights, ["A", "B", "C", "D", "E"])
+        XCTAssertNotNil(untitled.fullNotes)
+
+        XCTAssertNil(MajorReleaseContent(markdown: "## Only a heading"))
+        XCTAssertNil(MajorReleaseContent(markdown: ""))
+    }
+
+    func testAMajorUpdateGetsTheWindowAndAMinorOneKeepsThePill() {
+        let defaults = testDefaults("QuietUpdateTests")
+        justUpdated(defaults, notes: majorNotes, version: "4.0.0", from: "3.8.0")
+        let major = make(version: "4.0.0", defaults: defaults, major: .window)
+        XCTAssertTrue(major.showJustUpdated())
+        XCTAssertEqual(major.storedWhatsNew()?.major, true)
+        XCTAssertEqual(major.pillContent(), PillContent(indicator: .dot, text: "What's new", hoverText: nil, clickable: true))
+
+        let minorDefaults = testDefaults("QuietUpdateTests")
+        justUpdated(minorDefaults, notes: majorNotes, version: "4.1.0", from: "4.0.0")
+        let minor = make(version: "4.1.0", defaults: minorDefaults, major: .window)
+        XCTAssertTrue(minor.showJustUpdated())
+        XCTAssertEqual(minor.storedWhatsNew()?.major, false)
+        XCTAssertEqual(minor.pillContent()?.opensNotes, true, "minor updates keep the popover")
+    }
+
+    func testAMissingFromFallsBackToTheLastSeenVersionAndAFreshInstallStaysQuiet() {
+        let defaults = testDefaults("QuietUpdateTests")
+        defaults.set("3.9.1", forKey: AppUpdater.Keys.lastSeen)
+        justUpdated(defaults, notes: majorNotes, version: "4.0.0", from: nil)
+        XCTAssertTrue(make(version: "4.0.0", defaults: defaults, major: .window).showJustUpdated())
+        XCTAssertEqual(make(version: "4.0.0", defaults: defaults).storedWhatsNew()?.major, true)
+
+        let fresh = testDefaults("QuietUpdateTests")
+        justUpdated(fresh, notes: majorNotes, version: "4.0.0", from: nil)
+        let updater = make(version: "4.0.0", defaults: fresh, major: .window)
+        _ = updater.showJustUpdated()
+        XCTAssertEqual(updater.storedWhatsNew()?.major, false, "no previous version: never the window")
+
+        let none = make(version: "4.0.0", defaults: testDefaults("QuietUpdateTests"), major: .window)
+        XCTAssertFalse(none.showJustUpdated())
+        XCTAssertNil(none.storedWhatsNew())
+    }
+
+    func testQuietPostUpdateShowsNeitherWindowNorPill() {
+        let defaults = testDefaults("QuietUpdateTests")
+        justUpdated(defaults, notes: majorNotes, version: "4.0.0", from: "3.8.0")
+        let updater = AppUpdater(
+            .init(repository: "a/b", assetName: "A.dmg", bundleIdentifier: "com.x.A.\(UUID().uuidString)",
+                  currentVersion: "4.0.0", postUpdate: .quiet, majorUpdates: .window),
+            defaults: defaults)
+        XCTAssertFalse(updater.showJustUpdated())
+        XCTAssertNil(updater.pillContent())
+        XCTAssertNil(updater.majorWindow)
+    }
+
+    func testBundledNotesComeFirstAndCoverAHandCopiedUpdate() throws {
+        let defaults = testDefaults("QuietUpdateTests")
+        defaults.set("3.8.0", forKey: AppUpdater.Keys.lastSeen)
+        let updater = make(version: "4.0.0", defaults: defaults, major: .window, bundled: { [majorNotes] version in
+            version == "4.0.0" ? majorNotes : nil
+        })
+        XCTAssertTrue(updater.showJustUpdated(), "no install record and no cache: the bundled notes still count")
+        XCTAssertEqual(updater.storedWhatsNew()?.major, true)
+        XCTAssertEqual(try XCTUnwrap(updater.majorContent()).headline, "Photos and play-by-play, in one place")
+
+        let downloaded = testDefaults("QuietUpdateTests")
+        justUpdated(downloaded, notes: "## From GitHub\n- One", version: "4.0.0", from: "3.8.0")
+        let preferring = make(version: "4.0.0", defaults: downloaded, major: .window, bundled: { [majorNotes] _ in majorNotes })
+        XCTAssertTrue(preferring.showJustUpdated())
+        XCTAssertEqual(preferring.majorContent()?.headline, "Photos and play-by-play, in one place")
+    }
+
+    func testFallsBackToCachedNotesWhenTheReleaseBodyIsEmpty() throws {
+        let defaults = testDefaults("QuietUpdateTests")
+        justUpdated(defaults, notes: "", version: "4.0.0", from: "3.8.0")
+        let updater = make(version: "4.0.0", defaults: defaults, major: .window)
+        updater.notesCache.save(majorNotes, version: "4.0.0")
+        addTeardownBlock { updater.notesCache.save("", version: "4.0.0") }
+        XCTAssertTrue(updater.showJustUpdated())
+        XCTAssertEqual(try XCTUnwrap(updater.majorContent()).highlights.count, 3)
+
+        let empty = testDefaults("QuietUpdateTests")
+        justUpdated(empty, notes: "", version: "4.0.0", from: "3.8.0")
+        let nothing = make(version: "4.0.0", defaults: empty, major: .window)
+        XCTAssertFalse(nothing.showJustUpdated(), "no notes anywhere: no window and no pill")
+        XCTAssertNil(nothing.majorContent())
+    }
+
+    func testTheWindowReplacesThePillIsMarkedReadOnCloseAndCanBeReopened() throws {
+        let host = window()
+        let defaults = testDefaults("QuietUpdateTests")
+        justUpdated(defaults, notes: majorNotes, version: "4.0.0", from: "3.8.0")
+        let updater = make(version: "4.0.0", defaults: defaults, major: .window)
+        updater.hostView = host.contentView
+        XCTAssertTrue(updater.showJustUpdated())
+        updater.presentMajorWhatsNew()
+        let controller = try XCTUnwrap(updater.majorWindow)
+        let window = try XCTUnwrap(controller.window)
+        XCTAssertTrue(window.isVisible)
+        XCTAssertFalse(window.isSheet, "a plain window: quit and install-on-quit guards ignore it")
+        XCTAssertNil(host.attachedSheet)
+        XCTAssertNil(NSApp.modalWindow)
+        XCTAssertNil(updater.pill.content, "no pill while the window is up")
+
+        controller.toggleNotes()
+        XCTAssertTrue(controller.isShowingAllChanges)
+
+        window.performClose(nil)
+        XCTAssertNil(updater.majorWindow)
+        XCTAssertEqual(defaults.dictionary(forKey: AppUpdater.Keys.whatsNew)?["dismissed"] as? Bool, true)
+        XCTAssertNil(updater.pillContent())
+        XCTAssertEqual(updater.whatsNewTitle, "What's new")
+
+        updater.openWhatsNew()
+        XCTAssertNotNil(updater.majorWindow, "reopens the window, not the popover")
+        XCTAssertFalse(updater.pill.isPopoverShown)
+    }
+
+    func testTheWindowLeavesRestartAndUpdateActionsAlone() throws {
+        let defaults = testDefaults("QuietUpdateTests")
+        justUpdated(defaults, notes: majorNotes, version: "4.0.0", from: "3.8.0")
+        let updater = make(version: "4.0.0", defaults: defaults, major: .window)
+        XCTAssertTrue(updater.showJustUpdated())
+        updater.presentMajorWhatsNew()
+        XCTAssertNotNil(updater.majorWindow)
+        updater.state = .ready(version: "4.0.1")
+        XCTAssertEqual(updater.pill.content?.text, "Restart to update")
+        XCTAssertEqual(updater.menuTitle, "Restart to update")
+        XCTAssertEqual(updater.windowActionTitle, "Restart to update")
+    }
+
+    func testThePillAnchorSkipsTheWhatsNewWindow() throws {
+        let defaults = testDefaults("QuietUpdateTests")
+        justUpdated(defaults, notes: majorNotes, version: "4.0.0", from: "3.8.0")
+        let updater = make(version: "4.0.0", defaults: defaults, major: .window)
+        XCTAssertTrue(updater.showJustUpdated())
+        updater.presentMajorWhatsNew()
+        let whatsNew = try XCTUnwrap(updater.majorWindow?.window)
+        updater.state = .ready(version: "4.0.1")
+        XCTAssertFalse(whatsNew.childWindows?.contains { $0 === updater.pill.panelWindow } ?? false)
     }
 }

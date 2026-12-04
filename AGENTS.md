@@ -7,7 +7,11 @@ Swift 6 package, macOS 26+, AppKit only, no third-party dependencies. `swift bui
   checks unless the user explicitly reactivates them. Current repository lifecycle state is in `docs/retirement-2026-10-23.md`.
 
 - `ReleaseInfo` parses GitHub's latest-release JSON; `AppUpdater` decides (rate limit, skip, version) and installs;
-  `UpdateInstaller` downloads, verifies, swaps and relaunches; `PillController` (UpdatePill.swift) is the only UI: a quiet pill, no splash or modal.
+  `UpdateInstaller` downloads, verifies, swaps and relaunches; `PillController` (UpdatePill.swift) is the update UI: a quiet pill, never a splash or modal for updating. The only window is
+  `MajorWhatsNewWindowController` (MajorWhatsNew.swift): a compact, non-modal What's new on the first launch after a major
+  version bump (previous version from the install record's `from`, else last seen; none → quiet). Keep it a plain window (never a
+  sheet or modal, so quit/restart/install-on-quit guards are unaffected), never activate the app for it, and keep its copy to
+  "What's new in <App> <version>", the headline, highlights, Continue, See all changes and Release notes. Minor/patch keep the pill.
   `AppUpdater.stage` downloads and verifies and holds the result; `apply` (the "Restart to update" click) swaps and relaunches. Nothing on disk changes before the click.
   Failures are silent at launch; manual checks and retries show "Update failed. Retry". Keep pill copy to: Updating, Restart to update, Update available, What's new, Update failed. Retry, Up to date, plus
   the "Installing v…" hover and the host's own `busyReason` text as a hover. The pill's right-click menu is Hide and Skip This Version.

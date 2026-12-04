@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Major-update What's new window.** The first launch after a major version bump (3.8 → 4.0) opens a compact,
+  non-modal window: app icon, "What's new in <App> <version>", a headline, up to five highlights, Continue, a quieter
+  "See all changes" disclosure with the rest of the notes, and a Release notes link. Minor and patch updates keep the pill.
+  Content uses the existing release-body format (`## headline`, bullets, later headings for the full list); hosts can bundle
+  notes with `Configuration.whatsNewNotes`, and opt out with `majorUpdates: .pill`. Closing marks it read;
+  `whatsNewTitle` / `openWhatsNew()` reopen it. No previous-version evidence (fresh install) stays quiet.
 - Pill UI/UX pass. A busy host now waits as "Update available" with its `busyReason` on hover (new observable `holdReason`)
   instead of showing "Update failed. Retry", and continues at the next automatic check. **Host-visible:** a busy manual check
   now yields `.available` + `holdReason`, not `.failed(message:)`. "Restart to update" shows "Updating" while the install runs,
