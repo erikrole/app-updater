@@ -8,6 +8,8 @@
   Content uses the existing release-body format (`## headline`, bullets, later headings for the full list); hosts can bundle
   notes with `Configuration.whatsNewNotes`, and opt out with `majorUpdates: .pill`. Closing marks it read;
   `whatsNewTitle` / `openWhatsNew()` reopen it. No previous-version evidence (fresh install) stays quiet.
+  It is marked read as soon as it is shown, so it opens by itself once. The What's new pill stays floating (and out of
+  `windowActionTitle`) for hosts with `showsFloatingActions = false`. `Style.icon` is the window's icon again; Escape closes it.
 - Pill UI/UX pass. A busy host now waits as "Update available" with its `busyReason` on hover (new observable `holdReason`)
   instead of showing "Update failed. Retry", and continues at the next automatic check. **Host-visible:** a busy manual check
   now yields `.available` + `holdReason`, not `.failed(message:)`. "Restart to update" shows "Updating" while the install runs,

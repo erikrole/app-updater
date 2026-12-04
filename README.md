@@ -43,7 +43,8 @@ Optional configuration (all have defaults):
   "Update failed. Retry", "Update available", else nil), `performPrimaryAction()`, `retry()`, `restartToUpdate()`, and
   `state` / `onStateChange` (`.idle`, `.updating`, `.ready`, `.available`, `.failed`).
 - A host with its own window button can set `showsFloatingActions = false`, use the observable `windowActionTitle` as its label, and call `performPrimaryAction()`. Progress and What's new still use the pill. Use `menuTitle` with `performMenuAction()` to expose the same action in the app menu.
-- `style: .init(accentColor:)` tints the pill's dot (default: system accent). The other `Style` fields no longer do anything.
+- `style: .init(accentColor:, icon:)` tints the pill's dot and the major What's new window's dots and Continue button
+  (default: system accent); `icon` replaces the app icon in that window. The other `Style` fields no longer do anything.
 - `autoInstall: { settings.autoUpdate }` (default `{ true }`) lets a launch check download a stable update on its own; wire it to a Settings switch.
   With it off, or for a beta, the pill reads "Update available" and a click starts the download. A busy host can offer the update when work finishes;
   a version that failed twice stops downloading by itself (retry from the menu or the pill). A manual check always downloads.

@@ -549,4 +549,49 @@ final class QuietUpdateTests: XCTestCase {
         updater.state = .ready(version: "4.0.1")
         XCTAssertFalse(whatsNew.childWindows?.contains { $0 === updater.pill.panelWindow } ?? false)
     }
+
+    func testALaunchWithAHostWindowOpensItByItselfOnceAndWithoutOneKeepsThePill() throws {
+        let host = window()
+        let defaults = testDefaults("QuietUpdateTests")
+        justUpdated(defaults, notes: majorNotes, version: "4.0.0", from: "3.8.0")
+        let updater = make(version: "4.0.0", defaults: defaults, major: .window)
+        updater.hostView = host.contentView
+        XCTAssertTrue(updater.showJustUpdated())
+        let deadline = Date().addingTimeInterval(3)
+        while updater.majorWindow == nil, Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
+        XCTAssertNotNil(updater.majorWindow, "scheduled at launch over the host window")
+        XCTAssertEqual(defaults.dictionary(forKey: AppUpdater.Keys.whatsNew)?["dismissed"] as? Bool, true, "read once shown")
+
+        let relaunch = make(version: "4.0.0", defaults: defaults, major: .window)
+        relaunch.hostView = host.contentView
+        XCTAssertFalse(relaunch.showJustUpdated(), "never again by itself")
+        RunLoop.main.run(until: Date().addingTimeInterval(0.4))
+        XCTAssertNil(relaunch.majorWindow)
+        XCTAssertEqual(relaunch.whatsNewTitle, "What's new")
+    }
+
+    func testThePillOpensTheWindowAndStaysFloatingForHostsWithTheirOwnButtons() {
+        let defaults = testDefaults("QuietUpdateTests")
+        justUpdated(defaults, notes: majorNotes, version: "4.0.0", from: "3.8.0")
+        let updater = make(version: "4.0.0", defaults: defaults, major: .window)
+        updater.showsFloatingActions = false
+        XCTAssertTrue(updater.showJustUpdated())
+        XCTAssertEqual(updater.pill.content?.text, "What's new", "still a floating pill")
+        XCTAssertNil(updater.windowActionTitle)
+        updater.performPrimaryAction()
+        XCTAssertNotNil(updater.majorWindow)
+    }
+
+    func testAPillHostReopensThePopoverNotTheWindow() throws {
+        let host = window()
+        let defaults = testDefaults("QuietUpdateTests")
+        justUpdated(defaults, notes: majorNotes, version: "4.0.0", from: "3.8.0")
+        let updater = make(version: "4.0.0", defaults: defaults, major: .pill)
+        updater.hostView = host.contentView
+        XCTAssertTrue(updater.showJustUpdated())
+        XCTAssertEqual(updater.pillContent()?.opensNotes, true)
+        updater.openWhatsNew()
+        XCTAssertNil(updater.majorWindow)
+        XCTAssertTrue(updater.pill.isPopoverShown)
+    }
 }

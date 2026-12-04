@@ -135,6 +135,9 @@ final class MajorWhatsNewWindowController: NSWindowController, NSWindowDelegate 
 
     @objc private func continueTapped() { window?.performClose(nil) }
 
+    /// Escape closes it, like Continue.
+    override func cancelOperation(_ sender: Any?) { window?.performClose(nil) }
+
     // MARK: - Layout
 
     private func build(appName: String, version: String, icon: NSImage, accent: NSColor, pageURL: URL?) -> NSView {
@@ -270,6 +273,10 @@ final class MajorWhatsNewWindowController: NSWindowController, NSWindowDelegate 
         let height = root.fittingSize.height
         var frame = window.frameRect(forContentRect: NSRect(origin: .zero, size: NSSize(width: Self.width, height: height)))
         frame.origin = NSPoint(x: window.frame.minX, y: window.frame.maxY - frame.height)
+        // Growing for "See all changes" never runs off the bottom of the screen.
+        if let visible = (window.screen ?? NSScreen.main)?.visibleFrame, frame.minY < visible.minY {
+            frame.origin.y = min(visible.minY, visible.maxY - frame.height)
+        }
         let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         window.setFrame(frame, display: true, animate: window.isVisible && !reduceMotion)
     }

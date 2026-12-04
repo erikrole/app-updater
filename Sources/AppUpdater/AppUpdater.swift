@@ -16,11 +16,11 @@ import Observation
 public final class AppUpdater {
     /// Lets the host app dress the pill in its own colour. Every field is optional; the defaults follow the system.
     public struct Style: @unchecked Sendable {
-        /// Tint of the pill's dot. Default: the system accent colour.
+        /// Tint of the pill's dot and of the major What's new window's dots and Continue button. Default: the system accent colour.
         public var accentColor: NSColor?
         /// No longer used: the splash window is gone. Kept so existing hosts still compile.
         public var kickerColor: NSColor?
-        /// No longer used: the splash window is gone. Kept so existing hosts still compile.
+        /// The icon in the major-update What's new window. Default: the app's icon.
         public var icon: NSImage?
         /// No longer used: the splash window is gone. Kept so existing hosts still compile.
         public var title: (@MainActor @Sendable (_ release: ReleaseInfo, _ justUpdated: Bool) -> String?)?
@@ -271,9 +271,12 @@ public final class AppUpdater {
 
     /// A window action has the same visibility as the clickable pill. The host may also expose `menuTitle`.
     public var windowActionTitle: String? {
-        guard let content = pillContent(), content.clickable else { return nil }
+        guard let content = pillContent(), content.clickable, !Self.isWhatsNew(content) else { return nil }
         return content.text
     }
+
+    /// The What's new pill stays a floating pill even when the host draws its own update actions.
+    private static func isWhatsNew(_ content: PillContent) -> Bool { content.text == "What's new" }
 
     /// Text for a menu item that mirrors the pill: "Restart to update", "Update failed. Retry" or "Update available",
     /// nil when there's nothing to do. `performPrimaryAction()` does what the pill's click does.
@@ -492,7 +495,7 @@ public final class AppUpdater {
 
     /// Opens the "What's new" popover for this version, bringing the pill back if it was dismissed or expired.
     public func openWhatsNew() {
-        if previewWhatsNew?.major ?? storedWhatsNew()?.major == true, whatsNewTitle != nil {
+        if previewWhatsNew?.major ?? storedWhatsNew()?.major == true, configuration.majorUpdates == .window, whatsNewTitle != nil {
             presentMajorWhatsNew()
             return
         }
@@ -1012,6 +1015,8 @@ public final class AppUpdater {
         }
         majorWindow = controller
         holdingWhatsNew = true
+        // Read once shown: a window left behind another and then quit never comes back on its own (the menu reopens it).
+        markWhatsNewRead()
         refreshPill()
         controller.show(over: majorHostWindow())
     }
@@ -1107,7 +1112,7 @@ public final class AppUpdater {
 
     private func refreshPill() {
         let content = pillContent()
-        let hidden = content?.clickable == true && (!showsFloatingActions || hiddenState == state)
+        let hidden = content.map { $0.clickable && !Self.isWhatsNew($0) && (!showsFloatingActions || hiddenState == state) } ?? false
         pill.set(hidden ? nil : content)
     }
 
