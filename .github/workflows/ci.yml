@@ -1,9 +1,16 @@
 name: Test
-on: [push, pull_request]
+# Opt-in only: GitHub's macOS runners bill at ten times the Linux rate and used most of the account's monthly
+# Actions minutes. Add the `macos-ci` label to a pull request, or start it by hand from the Actions tab.
+# Local `swift test` stays the gate.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled]
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
   test:
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'macos-ci')
     runs-on: xcode-27
     steps:
       - uses: actions/checkout@v7
