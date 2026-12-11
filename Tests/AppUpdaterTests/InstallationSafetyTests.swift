@@ -121,6 +121,24 @@ final class InstallationSafetyTests: XCTestCase {
         XCTAssertNil(UpdateStartup.read(for: f.app))
     }
 
+    @MainActor
+    func testEngineMigrationReconcilesAnInterruptedClassicCleanup() throws {
+        let f = try fixture()
+        let fm = FileManager.default
+        try fm.copyItem(at: f.app, to: f.backup)
+        let startup = try UpdateStartup.begin(for: f.app, version: "2.1.0")
+
+        AppUpdater.finishClassicUpgrade(at: f.app, version: "2.0.0")
+        XCTAssertFalse(startup.isAcknowledged(for: f.app))
+        XCTAssertTrue(fm.fileExists(atPath: f.backup.path))
+
+        UpdateStartup.acknowledge(for: f.app, version: "2.1.0")
+        AppUpdater.finishClassicUpgrade(at: f.app, version: "2.1.0")
+        XCTAssertTrue(fm.fileExists(atPath: f.app.path))
+        XCTAssertFalse(fm.fileExists(atPath: f.backup.path))
+        XCTAssertNil(UpdateStartup.read(for: f.app))
+    }
+
     func testRelaunchFailureRestoresTheBackupAndClearsTheStartupRecord() throws {
         let f = try fixture()
         let fm = FileManager.default

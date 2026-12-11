@@ -20,6 +20,8 @@ public final class SparkleUpdater: NSObject {
         public var busyReason: @MainActor @Sendable () -> String?
         /// Whether automatic checks may download a found update by themselves. Off: the pill reads "Update available".
         public var autoInstall: @Sendable () -> Bool
+        /// Sparkle installs staged updates when the app quits. If disabled, wait for an explicit install action.
+        public var installOnQuit: @Sendable () -> Bool
         /// Reported each time a busy host holds a download or restart.
         public var onDeferred: (@MainActor @Sendable (String) -> Void)?
         /// How often automatic checks run. Sparkle's minimum is one hour.
@@ -34,6 +36,7 @@ public final class SparkleUpdater: NSObject {
             feedURL: URL? = nil,
             busyReason: @escaping @MainActor @Sendable () -> String? = { nil },
             autoInstall: @escaping @Sendable () -> Bool = { true },
+            installOnQuit: @escaping @Sendable () -> Bool = { true },
             onDeferred: (@MainActor @Sendable (String) -> Void)? = nil,
             checkInterval: TimeInterval = 3600,
             accentColor: NSColor? = nil,
@@ -45,9 +48,13 @@ public final class SparkleUpdater: NSObject {
             self.feedURL = feedURL
             self.busyReason = busyReason
             self.autoInstall = autoInstall
+            self.installOnQuit = installOnQuit
             self.onDeferred = onDeferred
             self.checkInterval = checkInterval
             self.accentColor = accentColor
+        }
+        package func shouldStageUpdate(userInitiated: Bool) -> Bool {
+            installOnQuit() && (userInitiated || autoInstall())
         }
     }
 
@@ -96,6 +103,9 @@ public final class SparkleUpdater: NSObject {
     private var hidden = false
     /// The person clicked "Update available": install as soon as the download is ready, without a second click.
     private var installWhenReady = false
+    private var userInitiatedOffer = false
+    private var stagingAutomaticInstallation = false
+    private var cancellingAutomaticInstallation = false
     /// Retries a download a busy host held back, once the host is free.
     private var busyRetryTask: Task<Void, Never>?
     private var isCritical = false
@@ -178,9 +188,33 @@ public final class SparkleUpdater: NSObject {
         }
     }
 
-    /// Sparkle installs a downloaded update when the app quits on its own, so this only reports whether one is waiting.
+    /// A host with a save failure should call this before allowing quit without saving.
+    /// A true result means the host must stay open until Sparkle finishes cancelling.
+    @discardableResult
+    public func cancelAutomaticInstallation() -> Bool {
+        if cancellingAutomaticInstallation { return true }
+        guard stagingAutomaticInstallation, !isAwaitingRelaunch else { return false }
+        cancellingAutomaticInstallation = true
+        cancelPreparedInstallation()
+        return true
+    }
+
+    /// Recheck consent after configuration changes and before approving a normal quit.
+    @discardableResult
+    public func installationPreferenceDidChange() -> Bool {
+        !configuration.installOnQuit() && cancelAutomaticInstallation()
+    }
+
+    private func cancelPreparedInstallation() {
+        guard case let .ready(reply) = pending else { return }
+        pending = .none
+        reply(.skip)
+    }
+
+    /// Sparkle installs a staged update on exit. Recheck consent before reporting whether one is ready.
     @discardableResult
     public func applyOnQuitIfReady() -> Bool {
+        installationPreferenceDidChange()
         if case .ready = state { return true }
         return false
     }
@@ -210,10 +244,12 @@ public final class SparkleUpdater: NSObject {
         busyRetryTask = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(30))
-                guard let self, case let .available(reply) = self.pending else { return }
+                guard !Task.isCancelled, let self, case let .available(reply) = self.pending,
+                      self.configuration.shouldStageUpdate(userInitiated: self.userInitiatedOffer) else { return }
                 guard self.configuration.busyReason() == nil else { continue }
                 self.pending = .none
                 self.holdReason = nil
+                self.stagingAutomaticInstallation = true
                 reply(.install)
                 return
             }
@@ -310,14 +346,18 @@ extension SparkleUpdater: SPUUserDriver {
         let version = appcastItem.displayVersionString
         isCritical = appcastItem.isCriticalUpdate
         highlights = UpdatePrompt.highlights(fromNotes: appcastItem.itemDescription)
-        let wantsDownload = userState.userInitiated || configuration.autoInstall()
-        if userState.stage != .notDownloaded {
-            // Downloaded earlier; installing now relaunches.
+        userInitiatedOffer = userState.userInitiated
+        let wantsDownload = configuration.shouldStageUpdate(userInitiated: userState.userInitiated)
+        if userState.stage == .installing {
+            // Prepared earlier; installing now relaunches.
+            stagingAutomaticInstallation = true
             pending = .ready(reply: reply)
             set(.ready(version: version))
+            installationPreferenceDidChange()
         } else if wantsDownload, configuration.busyReason() == nil {
             // Download through this session (with progress). Sparkle installs it on quit; the click installs now.
             set(.updating(version: version))
+            stagingAutomaticInstallation = true
             reply(.install)
         } else {
             pending = .available(reply: reply)
@@ -385,6 +425,11 @@ extension SparkleUpdater: SPUUserDriver {
             installWhenReady = false
             performPrimaryAction()
         }
+        if cancellingAutomaticInstallation {
+            cancelPreparedInstallation()
+        } else if !configuration.installOnQuit() || configuration.busyReason() != nil {
+            cancelAutomaticInstallation()
+        }
     }
 
     public func showInstallingUpdate(withApplicationTerminated applicationTerminated: Bool,
@@ -401,6 +446,13 @@ extension SparkleUpdater: SPUUserDriver {
 
     public func dismissUpdateInstallation() {
         manualSession = false
+        if cancellingAutomaticInstallation {
+            cancellingAutomaticInstallation = false
+            stagingAutomaticInstallation = false
+            set(.idle)
+            return
+        }
+        if case .none = pending { stagingAutomaticInstallation = false }
         // A ready update stays until the click or quit; a failure stays until retried.
         switch state {
         case .ready, .failed: break

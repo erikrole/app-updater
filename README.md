@@ -1,6 +1,6 @@
 # AppUpdater
 
-A small, dependency-free AppKit updater for Erik's own macOS apps (Swift 6, macOS 26 or later). Apps check a public GitHub
+A small AppKit updater for Erik's own macOS apps (Swift 6, macOS 26 or later). Apps check a public GitHub
 releases repository on launch and while running and, when there's an update, download it quietly. Updating never shows a splash or a modal: a small
 pill at the top-right of the app's window shows the progress. A detached helper handles relaunch and rollback. The one window
 is a compact, non-modal **What's new** on the first launch after a major update (see below).
@@ -18,6 +18,21 @@ The pill follows the host window's appearance, uses Liquid Glass, announces chan
 
 Screenshots: [updating](docs/quiet-updates/updating.png), [restart](docs/quiet-updates/ready.png),
 [what's new](docs/quiet-updates/whatsnew-open.png) ([dark](docs/quiet-updates/whatsnew-open-dark.png)), [failed](docs/quiet-updates/failed.png).
+
+## Sparkle hosts
+
+The `AppUpdaterSparkle` product uses Sparkle's signed appcast and archive verification.
+On a host switching from the classic updater, call `AppUpdater.finishClassicUpgrade(at:version:)`
+after essential startup and before starting Sparkle. It reconciles the classic backup and
+receipt without starting the classic scheduler or reading its update preferences.
+
+Sparkle installs a prepared update on exit. Pass an `installOnQuit` preference to
+`SparkleUpdater.Configuration` if the host previously made that behavior opt-in. While
+the option is off, **Check for Updates…** offers the update and an explicit install
+action starts the download. Call `installationPreferenceDidChange()` when the preference
+changes and before approving a normal quit. Hosts that offer quitting after a failed save
+must call `cancelAutomaticInstallation()` first. If either method returns true during
+quit, keep the app open while Sparkle cancels the automatic installation.
 
 ## Integrate (5 lines)
 

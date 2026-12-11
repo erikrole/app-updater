@@ -1,6 +1,14 @@
 import AppKit
 
 extension AppUpdater {
+    /// Finish a classic install after a host switching engines has completed normal startup.
+    /// An acknowledged record can still need cleanup if the classic relaunch helper stopped early.
+    public static func finishClassicUpgrade(at app: URL, version: String) {
+        guard FileManager.default.fileExists(atPath: UpdateStartup.pending(for: app).path) else { return }
+        UpdateStartup.acknowledge(for: app, version: version)
+        UpdateInstaller.sweepLeftovers(for: app)
+    }
+
     /// A verified update was swapped in but its startup has not yet been confirmed.
     public static func hasUnconfirmedUpdate(at app: URL) -> Bool {
         guard let startup = UpdateStartup.read(for: app), !startup.isAcknowledged(for: app) else { return false }
