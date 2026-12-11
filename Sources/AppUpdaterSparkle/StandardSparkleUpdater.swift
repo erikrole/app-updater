@@ -18,6 +18,8 @@ public final class StandardSparkleUpdater: NSObject {
     private var downloadCancellation: (() -> Void)?
     private var abortApprovedQuit = false
 
+    public var allowsScheduledOffers: @MainActor () -> Bool = { true }
+    public var onUpdateOffered: (@MainActor () -> Void)?
     public private(set) var isAwaitingRelaunch = false
     public var isPreparingForApprovedQuit: Bool { quitCompletion != nil }
 
@@ -35,6 +37,13 @@ public final class StandardSparkleUpdater: NSObject {
         if Date().timeIntervalSince(updater.lastUpdateCheckDate ?? .distantPast) >= 3600 {
             updater.checkForUpdatesInBackground()
         }
+    }
+
+    @discardableResult
+    public func checkInBackground() -> Bool {
+        guard allowsScheduledOffers(), let updater = start(), updater.canCheckForUpdates else { return false }
+        updater.checkForUpdatesInBackground()
+        return true
     }
 
     public func checkNow() {
@@ -127,6 +136,11 @@ public final class StandardSparkleUpdater: NSObject {
                 return
             }
             guard let owner else { reply(.dismiss); return }
+            if !prepared, !state.userInitiated, !owner.allowsScheduledOffers() {
+                reply(.dismiss)
+                return
+            }
+            owner.onUpdateOffered?()
             let offerID = UUID()
             owner.offerID = offerID
             let respond: (SPUUserUpdateChoice) -> Void = { [weak owner] choice in
