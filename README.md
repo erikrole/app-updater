@@ -26,6 +26,19 @@ On a host switching from the classic updater, call `AppUpdater.finishClassicUpgr
 after essential startup and before starting Sparkle. It reconciles the classic backup and
 receipt without starting the classic scheduler or reading its update preferences.
 
+Use `StandardSparkleUpdater` for Sparkle's native update and release-notes window.
+Set `SUFeedURL`, `SUPublicEDKey`, and `SUEnableAutomaticChecks` in the host plist,
+and set `SUAllowsAutomaticUpdates` to false. Call `checkOnLaunch()` after startup
+and expose `checkNow()` in the app menu or settings. Sparkle offers scheduled updates
+and waits for the user's Install action.
+
+Hosts with optional install-on-quit can call `prepareForApprovedQuit(completion:)`
+only after their ordinary-quit guards approve. If it returns true, wait for the
+completion before exiting. If it returns false, continue the ordinary quit. Do
+not call it for a system logout, restart, or shutdown. There is no background
+installer to cancel during a system quit solely because a scheduled check ran.
+
+Hosts still using the custom update presentation use `SparkleUpdater`.
 Sparkle installs a prepared update on exit. Pass an `installOnQuit` preference to
 `SparkleUpdater.Configuration` if the host previously made that behavior opt-in. While
 the option is off, **Check for Updates…** offers the update and an explicit install

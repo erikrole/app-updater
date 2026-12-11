@@ -1,0 +1,187 @@
+import AppKit
+@preconcurrency import Sparkle
+
+/// Presents Sparkle's own update interface. Scheduled checks offer the update without preparing
+/// an installer. A host can separately opt in to preparing an offered update during an approved quit.
+@MainActor
+public final class StandardSparkleUpdater: NSObject {
+    private let busyReason: @MainActor () -> String?
+    private let onDeferred: @MainActor (String) -> Void
+    private let quitPreparationLimit: Duration
+    private var updater: SPUUpdater?
+    private lazy var driver = UserDriver(hostBundle: .main, delegate: nil)
+    private var offer: ((SPUUserUpdateChoice) -> Void)?
+    private var hasDeferredOffer = false
+    private var quitCompletion: (@MainActor (Bool) -> Void)?
+    private var quitTimeout: Task<Void, Never>?
+    private var downloadCancellation: (() -> Void)?
+    private var abortApprovedQuit = false
+
+    public private(set) var isAwaitingRelaunch = false
+
+    public init(busyReason: @escaping @MainActor () -> String? = { nil },
+                onDeferred: @escaping @MainActor (String) -> Void = { _ in },
+                quitPreparationLimit: Duration = .seconds(15)) {
+        self.busyReason = busyReason
+        self.onDeferred = onDeferred
+        self.quitPreparationLimit = quitPreparationLimit
+        super.init()
+    }
+
+    public func checkOnLaunch() {
+        guard let updater = start() else { return }
+        if Date().timeIntervalSince(updater.lastUpdateCheckDate ?? .distantPast) >= 3600 {
+            updater.checkForUpdatesInBackground()
+        }
+    }
+
+    public func checkNow() {
+        start()?.checkForUpdates()
+    }
+
+    /// Returns true when an offer can be prepared during the host's already-approved ordinary quit.
+    /// The completion approves exit only after preparation or declines it when Sparkle cancels.
+    /// A logout, restart, or shutdown must never call this entry point.
+    @discardableResult
+    public func prepareForApprovedQuit(completion: @escaping @MainActor (Bool) -> Void) -> Bool {
+        guard !isAwaitingRelaunch, quitCompletion == nil, !abortApprovedQuit, busyReason() == nil else { return false }
+        let offer = self.offer
+        guard offer != nil || (hasDeferredOffer && updater?.canCheckForUpdates == true) else { return false }
+        self.offer = nil
+        quitCompletion = completion
+        abortApprovedQuit = false
+        quitTimeout = Task { [weak self] in
+            guard let self else { return }
+            do { try await Task.sleep(for: quitPreparationLimit) } catch { return }
+            guard quitCompletion != nil else { return }
+            abortApprovedQuit = true
+            downloadCancellation?()
+            onDeferred("The update is taking longer than expected. The app will stay open.")
+            settleQuit(ready: false)
+        }
+        if let offer { offer(.install) } else { updater?.checkForUpdatesInBackground() }
+        return true
+    }
+
+    private func start() -> SPUUpdater? {
+        if let updater { return updater }
+        driver.owner = self
+        let updater = SPUUpdater(hostBundle: .main, applicationBundle: .main, userDriver: driver, delegate: nil)
+        do {
+            try updater.start()
+        } catch {
+            NSLog("Sparkle could not start: %@", error.localizedDescription)
+            return nil
+        }
+        updater.automaticallyDownloadsUpdates = false
+        self.updater = updater
+        return updater
+    }
+
+    private func settleQuit(ready: Bool) {
+        quitTimeout?.cancel()
+        quitTimeout = nil
+        let completion = quitCompletion
+        quitCompletion = nil
+        completion?(ready)
+    }
+
+    private func choose(_ choice: SPUUserUpdateChoice, alreadyPrepared: Bool,
+                        reply: @escaping (SPUUserUpdateChoice) -> Void) {
+        if choice == .install {
+            if let reason = busyReason() {
+                onDeferred(reason)
+                reply(alreadyPrepared ? .skip : .dismiss)
+                return
+            }
+            if alreadyPrepared { isAwaitingRelaunch = true }
+        } else if alreadyPrepared, choice == .dismiss {
+            // Dismissing a prepared update leaves Sparkle's install-on-exit active.
+            reply(.skip)
+            return
+        }
+        reply(choice)
+    }
+
+    @MainActor
+    private final class UserDriver: SPUStandardUserDriver {
+        weak var owner: StandardSparkleUpdater?
+
+        override func showUpdateFound(with appcastItem: SUAppcastItem, state: SPUUserUpdateState,
+                                      reply: @escaping (SPUUserUpdateChoice) -> Void) {
+            let prepared = state.stage == .installing
+            if let owner, owner.abortApprovedQuit || owner.quitCompletion != nil {
+                if !owner.abortApprovedQuit, !prepared, !appcastItem.isInformationOnlyUpdate, owner.busyReason() == nil {
+                    reply(.install)
+                } else {
+                    reply(prepared ? .skip : .dismiss)
+                    owner.settleQuit(ready: false)
+                }
+                return
+            }
+            if !prepared, !appcastItem.isInformationOnlyUpdate { owner?.offer = reply }
+            super.showUpdateFound(with: appcastItem, state: state) { [weak self] choice in
+                guard let owner = self?.owner else { reply(.dismiss); return }
+                owner.offer = nil
+                guard owner.quitCompletion == nil else { return }
+                owner.hasDeferredOffer = choice == .dismiss && !prepared && !appcastItem.isInformationOnlyUpdate
+                owner.choose(choice, alreadyPrepared: prepared, reply: reply)
+            }
+        }
+
+        override func showUpdateNotFoundWithError(_ error: any Error, acknowledgement: @escaping () -> Void) {
+            owner?.hasDeferredOffer = false
+            if owner?.quitCompletion != nil {
+                acknowledgement()
+                owner?.settleQuit(ready: true)
+            } else {
+                super.showUpdateNotFoundWithError(error, acknowledgement: acknowledgement)
+            }
+        }
+
+        override func showDownloadInitiated(cancellation: @escaping () -> Void) {
+            owner?.downloadCancellation = cancellation
+            if owner?.abortApprovedQuit == true { cancellation(); return }
+            super.showDownloadInitiated(cancellation: cancellation)
+        }
+
+        override func showReady(toInstallAndRelaunch reply: @escaping (SPUUserUpdateChoice) -> Void) {
+            guard let owner else { reply(.skip); return }
+            owner.downloadCancellation = nil
+            if owner.abortApprovedQuit {
+                reply(.skip)
+                return
+            }
+            if owner.quitCompletion != nil {
+                if owner.busyReason() == nil {
+                    owner.hasDeferredOffer = false
+                    owner.settleQuit(ready: true)
+                } else {
+                    reply(.skip)
+                    owner.settleQuit(ready: false)
+                }
+                return
+            }
+            super.showReady(toInstallAndRelaunch: { [weak owner] choice in
+                guard let owner else { reply(.skip); return }
+                owner.choose(choice, alreadyPrepared: true, reply: reply)
+            })
+        }
+
+        override func showInstallingUpdate(withApplicationTerminated applicationTerminated: Bool,
+                                           retryTerminatingApplication: @escaping () -> Void) {
+            owner?.isAwaitingRelaunch = true
+            super.showInstallingUpdate(withApplicationTerminated: applicationTerminated,
+                                       retryTerminatingApplication: retryTerminatingApplication)
+        }
+
+        override func dismissUpdateInstallation() {
+            owner?.offer = nil
+            owner?.downloadCancellation = nil
+            owner?.abortApprovedQuit = false
+            owner?.isAwaitingRelaunch = false
+            owner?.settleQuit(ready: false)
+            super.dismissUpdateInstallation()
+        }
+    }
+}
