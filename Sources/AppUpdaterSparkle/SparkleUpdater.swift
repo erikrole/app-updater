@@ -2,8 +2,8 @@ import AppKit
 import AppUpdater
 @preconcurrency import Sparkle
 
-/// Prototype: Sparkle does the feed, download, EdDSA + code-signing checks, swap and relaunch;
-/// this class keeps AppUpdater's quiet pill on top. Sparkle's own windows never appear.
+/// Prototype: Sparkle does the feed, download, EdDSA + code-signing checks, swap and relaunch, and installs a downloaded
+/// update when the app quits. This class keeps AppUpdater's quiet pill on top; Sparkle's own windows never appear.
 ///
 /// The host surface mirrors the parts of `AppUpdater` that hosts call (`hostView`, `checkOnLaunch`, `checkNow`,
 /// `menuTitle`, `performMenuAction`, `isInstalling`, `isAwaitingRelaunch`, `applyOnQuitIfReady`), so switching is an
@@ -51,10 +51,8 @@ public final class SparkleUpdater: NSObject {
         case none
         /// Found, not downloaded. `.install` downloads it.
         case available(reply: (SPUUserUpdateChoice) -> Void)
-        /// Downloaded through a user-visible session. `.install` installs and relaunches.
-        case readyReply(reply: (SPUUserUpdateChoice) -> Void)
-        /// Downloaded silently by an automatic check. Invoking installs and relaunches.
-        case readyImmediate(install: () -> Void)
+        /// Downloaded and verified. `.install` installs and relaunches; otherwise Sparkle installs it when the app quits.
+        case ready(reply: (SPUUserUpdateChoice) -> Void)
     }
 
     public weak var hostView: NSView? { didSet { pill.refresh() } }
@@ -82,6 +80,10 @@ public final class SparkleUpdater: NSObject {
     private var transientTask: Task<Void, Never>?
     private var transient: PillContent?
     private var hidden = false
+    /// The person clicked "Update available": install as soon as the download is ready, without a second click.
+    private var installWhenReady = false
+    /// Retries a download a busy host held back, once the host is free.
+    private var busyRetryTask: Task<Void, Never>?
 
     public init(_ configuration: Configuration = .init()) {
         self.configuration = configuration
@@ -98,7 +100,6 @@ public final class SparkleUpdater: NSObject {
     public func checkOnLaunch() {
         guard let updater = start() else { return }
         if Date().timeIntervalSince(updater.lastUpdateCheckDate ?? .distantPast) >= configuration.checkInterval {
-            syncAutomaticDownloads()
             updater.checkForUpdatesInBackground()
         }
     }
@@ -147,14 +148,12 @@ public final class SparkleUpdater: NSObject {
         case let .available(reply):
             pending = .none
             manualSession = true
+            installWhenReady = true
             reply(.install)
-        case let .readyReply(reply):
+        case let .ready(reply):
             pending = .none
             isAwaitingRelaunch = true
             reply(.install)
-        case let .readyImmediate(install):
-            isAwaitingRelaunch = true
-            install()
         }
     }
 
@@ -177,19 +176,28 @@ public final class SparkleUpdater: NSObject {
             return nil
         }
         updater.updateCheckInterval = max(3600, configuration.checkInterval)
+        // Downloads always go through this driver's session, so the pill can show them and the click can install.
+        updater.automaticallyDownloadsUpdates = false
         controller = updater
         return updater
     }
 
-    /// A busy host or the auto-install switch turns silent downloads off, so a found update waits as "Update available".
-    private func syncAutomaticDownloads() {
-        controller?.automaticallyDownloadsUpdates = Self.usesSilentDownloads
-            && configuration.autoInstall() && configuration.busyReason() == nil
+    /// While a busy host holds an automatic download, retry once it is free (AppUpdater continued at the next check;
+    /// here the held session would block that check).
+    private func retryWhenFree() {
+        busyRetryTask?.cancel()
+        busyRetryTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(30))
+                guard let self, case let .available(reply) = self.pending else { return }
+                guard self.configuration.busyReason() == nil else { continue }
+                self.pending = .none
+                self.holdReason = nil
+                reply(.install)
+                return
+            }
+        }
     }
-
-    /// Sparkle's silent downloads always install when the app quits, with or without the click. Off: automatic
-    /// checks download through the user-driver session instead, which holds the install until the click.
-    static let usesSilentDownloads = ProcessInfo.processInfo.environment["SPARKLE_SILENT_DOWNLOADS"] == "1"
 
     // MARK: - Pill
 
@@ -258,18 +266,20 @@ extension SparkleUpdater: SPUUserDriver {
     public func showUpdateFound(with appcastItem: SUAppcastItem, state userState: SPUUserUpdateState,
                                 reply: @escaping (SPUUserUpdateChoice) -> Void) {
         let version = appcastItem.displayVersionString
+        let wantsDownload = userState.userInitiated || configuration.autoInstall()
         if userState.stage != .notDownloaded {
-            // Downloaded earlier (silently); installing now relaunches.
-            pending = .readyReply(reply: reply)
+            // Downloaded earlier; installing now relaunches.
+            pending = .ready(reply: reply)
             set(.ready(version: version))
-        } else if userState.userInitiated || configuration.autoInstall(), configuration.busyReason() == nil {
-            // Download through this session (with progress) and hold its ready reply until the click.
+        } else if wantsDownload, configuration.busyReason() == nil {
+            // Download through this session (with progress). Sparkle installs it on quit; the click installs now.
             set(.updating(version: version))
             reply(.install)
         } else {
             pending = .available(reply: reply)
             holdReason = configuration.busyReason()
             set(.available(version: version))
+            if wantsDownload { retryWhenFree() }
         }
     }
 
@@ -287,6 +297,7 @@ extension SparkleUpdater: SPUUserDriver {
         NSLog("SparkleUpdater: %@", error.localizedDescription)
         pending = .none
         isAwaitingRelaunch = false
+        installWhenReady = false
         set(manualSession ? .failed(message: error.localizedDescription) : .idle)
         manualSession = false
     }
@@ -312,9 +323,13 @@ extension SparkleUpdater: SPUUserDriver {
     public func showExtractionReceivedProgress(_ progress: Double) {}
 
     public func showReady(toInstallAndRelaunch reply: @escaping (SPUUserUpdateChoice) -> Void) {
-        pending = .readyReply(reply: reply)
+        pending = .ready(reply: reply)
         let version: String = if case let .updating(version) = state { version } else { "" }
         set(.ready(version: version))
+        if installWhenReady {
+            installWhenReady = false
+            performPrimaryAction()
+        }
     }
 
     public func showInstallingUpdate(withApplicationTerminated applicationTerminated: Bool,
@@ -331,7 +346,7 @@ extension SparkleUpdater: SPUUserDriver {
 
     public func dismissUpdateInstallation() {
         manualSession = false
-        // A silently downloaded update stays ready until the click; a failure stays until retried.
+        // A ready update stays until the click or quit; a failure stays until retried.
         switch state {
         case .ready, .failed: break
         case .available where { if case .available = pending { true } else { false } }(): break
@@ -350,10 +365,6 @@ extension SparkleUpdater: SPUUpdaterDelegate {
         MainActor.assumeIsolated { configuration.feedURL?.absoluteString }
     }
 
-    public nonisolated func updater(_ updater: SPUUpdater, mayPerform updateCheck: SPUUpdateCheck) throws {
-        MainActor.assumeIsolated { syncAutomaticDownloads() }
-    }
-
     public nonisolated func updater(_ updater: SPUUpdater, willDownloadUpdate item: SUAppcastItem,
                                     with request: NSMutableURLRequest) {
         let version = item.displayVersionString
@@ -367,19 +378,6 @@ extension SparkleUpdater: SPUUpdaterDelegate {
         MainActor.assumeIsolated {
             if !manualSession, case .updating = state { set(.idle) }
         }
-    }
-
-    /// A silent download finished: take over the install so the pill's click relaunches.
-    public nonisolated func updater(_ updater: SPUUpdater, willInstallUpdateOnQuit item: SUAppcastItem,
-                                    immediateInstallationBlock immediateInstallHandler: @escaping () -> Void) -> Bool {
-        let version = item.displayVersionString
-        // Sparkle calls its delegate on the main thread.
-        nonisolated(unsafe) let install = immediateInstallHandler
-        MainActor.assumeIsolated {
-            pending = .readyImmediate(install: install)
-            set(.ready(version: version))
-        }
-        return true
     }
 }
 

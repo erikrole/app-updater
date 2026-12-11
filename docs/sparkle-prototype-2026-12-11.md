@@ -27,9 +27,14 @@ Release builds signed with Developer ID (T26T3G8C7Q), bundle ID `com.erole.StatB
 
 Not exercised: busy hold, manual "Up to date"/failure pill, Skip, deltas, What's new, menu-bar anchoring beyond StatBar.
 
-## Open decision
+## Decision: install on quit (Option A)
 
-Sparkle installs any downloaded update when the app quits, with or without the click. AppUpdater's rule is that nothing on
-disk changes before the click, and StatBar's install-on-quit setting is opt-in. Either accept Sparkle's install-on-quit,
-or don't pre-download unless install-on-quit is on (then the pill reads "Update available" and a click downloads and restarts).
-`SPARKLE_SILENT_DOWNLOADS=1` switches the prototype to Sparkle's silent-download route for comparison.
+Erik chose Sparkle's behaviour: a downloaded update installs when the app quits, and "Restart to update" installs now.
+This replaces AppUpdater's "nothing on disk changes before the click" rule, and StatBar's opt-in install-on-quit switch
+is gone. Downloads always run through the driver's session (`automaticallyDownloadsUpdates` = false) so progress and
+the click work. Clicking "Update available" downloads and installs in one click. A download a busy host held back
+retries every 30 s until the host is free. Click → relaunch into 1.0.5 re-verified on the rig after this change.
+
+## Next
+
+The pill itself is under review: updates should stay out of the way, never look broken, and still clearly invite an install.
