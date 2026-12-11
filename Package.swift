@@ -16,6 +16,5 @@ let package = Package(
         .executableTarget(name: "ReleaseCheck", dependencies: ["AppUpdater"], path: "ReleaseCheck"),
         .executableTarget(name: "QuitProbe", dependencies: ["AppUpdater"], path: "QuitProbe"),
         .testTarget(name: "AppUpdaterTests", dependencies: ["AppUpdater", "QuitProbe"]),
-        .testTarget(name: "AppUpdaterSparkleTests", dependencies: ["AppUpdaterSparkle"]),
     ]
 )

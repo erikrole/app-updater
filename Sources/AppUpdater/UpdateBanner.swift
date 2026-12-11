@@ -23,6 +23,10 @@ public struct UpdateBanner: View {
                         .frame(width: 64)
                         .opacity(progress == nil ? 0.4 : 1)
                 }
+            case let .installing(version):
+                row(symbol: nil, title: "Installing version \(version)", caption: nil) {
+                    ProgressView().controlSize(.small)
+                }
             case let .available(version):
                 row(symbol: .dot, title: "Version \(version) is available",
                     caption: prompt.holdReason ?? "Downloads, then restarts") {
@@ -33,7 +37,7 @@ public struct UpdateBanner: View {
                     card(version: version)
                 } else {
                     row(symbol: .dot, title: "Version \(version) is ready",
-                        caption: prompt.holdReason ?? "Installs when you quit") {
+                        caption: prompt.holdReason ?? (prompt.installsOnQuit ? "Installs when you quit" : "Restart to install")) {
                         primaryButton("Restart")
                     }
                 }
