@@ -82,69 +82,85 @@ enum MajorUpdatePolicy {
     }
 }
 
-/// The window's own class, so the pill never anchors to it.
-final class MajorWhatsNewWindow: NSWindow {}
+/// A version's What's new, as data a host can draw itself: a one-line "Updated to X · What's New" notice, a panel or
+/// sheet holding `WhatsNewView`, or its own layout. `AppUpdater.whatsNew` returns it for the running version.
+public struct WhatsNewContent: Equatable, Sendable {
+    /// The version the notes describe (the running one).
+    public var version: String
+    /// The release's `#`/`##` headline, nil when the notes have none.
+    public var headline: String?
+    /// Up to five user-facing lines, in the release's own Markdown (bold, code and links render inline).
+    public var highlights: [String]
+    /// The rest of the notes in Markdown, for "See all changes". Nil when the highlights already say everything.
+    public var fullNotes: String?
+    /// The release's page (or the repository's releases page).
+    public var releaseNotesURL: URL?
+    /// The first launch of a new major version.
+    public var isMajor: Bool
+    /// Opened, marked read, or older than three days. A host shows its notice only while this is false.
+    public var isRead: Bool
 
-/// A compact window for the first launch after a major update. Not a sheet and not modal: the host's quit, restart and
-/// install-on-quit guards treat it like any other window.
+    public init(version: String, headline: String? = nil, highlights: [String], fullNotes: String? = nil,
+                releaseNotesURL: URL? = nil, isMajor: Bool = false, isRead: Bool = false) {
+        self.version = version
+        self.headline = headline
+        self.highlights = highlights
+        self.fullNotes = fullNotes
+        self.releaseNotesURL = releaseNotesURL
+        self.isMajor = isMajor
+        self.isRead = isRead
+    }
+
+    /// Reads the headline, highlights and the rest from release-body Markdown. Nil when there is nothing to list.
+    public init?(version: String, markdown: String, releaseNotesURL: URL? = nil, isMajor: Bool = false, isRead: Bool = false) {
+        guard let parsed = MajorReleaseContent(markdown: markdown) else { return nil }
+        self.init(version: version, headline: parsed.headline, highlights: parsed.highlights, fullNotes: parsed.fullNotes,
+                  releaseNotesURL: releaseNotesURL, isMajor: isMajor, isRead: isRead)
+    }
+}
+
+/// The What's new layout (icon, "What's new in <App> <version>", headline, highlights, See all changes, Release notes,
+/// Continue) as a view a host can put in its own panel or sheet. `AppUpdater.makeWhatsNewView` fills in the app's name,
+/// icon and accent. Fixed at `width` wide; size the container to `fittingSize`, and again from `onResize`.
 @MainActor
-final class MajorWhatsNewWindowController: NSWindowController, NSWindowDelegate {
-    static let width: CGFloat = 440
+public final class WhatsNewView: NSVisualEffectView {
+    public static let width: CGFloat = 440
     static let notesHeight: CGFloat = 220
 
-    var onClose: (() -> Void)?
-    private let content: MajorReleaseContent
+    /// Continue, Return or Escape. Close the container here (and mark the notes read if the host shows them itself).
+    public var onContinue: (@MainActor () -> Void)?
+    /// After "See all changes" opens or closes: the view's fitting height changed.
+    public var onResize: (@MainActor () -> Void)?
+    public let content: WhatsNewContent
+
     private let disclosure = NSButton()
     private var notesScroll: NSScrollView?
+    private weak var stack: NSStackView?
+    private weak var footer: NSStackView?
 
-    init(content: MajorReleaseContent, appName: String, version: String, icon: NSImage?, accent: NSColor?, pageURL: URL?) {
+    /// `topMargin` leaves room for a transparent title bar (the window uses 36); a sheet or panel can use less.
+    public init(content: WhatsNewContent, appName: String, icon: NSImage? = nil, accent: NSColor? = nil,
+                topMargin: CGFloat = 28, onContinue: (@MainActor () -> Void)? = nil) {
         self.content = content
-        let window = MajorWhatsNewWindow(contentRect: NSRect(x: 0, y: 0, width: Self.width, height: 300),
-                                         styleMask: [.titled, .closable, .fullSizeContentView], backing: .buffered, defer: false)
-        window.titlebarAppearsTransparent = true
-        window.titleVisibility = .hidden
-        window.title = "What's new in \(appName) \(version)"
-        window.isMovableByWindowBackground = true
-        window.isReleasedWhenClosed = false
-        window.standardWindowButton(.miniaturizeButton)?.isHidden = true
-        window.standardWindowButton(.zoomButton)?.isHidden = true
-        super.init(window: window)
-        window.delegate = self
-        let root = build(appName: appName, version: version, icon: icon ?? NSApp.applicationIconImage, accent: accent ?? .controlAccentColor, pageURL: pageURL)
-        window.contentView = root
-        fit()
+        self.onContinue = onContinue
+        super.init(frame: NSRect(x: 0, y: 0, width: Self.width, height: 300))
+        material = .windowBackground
+        state = .active
+        build(appName: appName, icon: icon ?? NSApp.applicationIconImage, accent: accent ?? .controlAccentColor, topMargin: topMargin)
     }
 
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
 
-    /// Centres over `host` (or the screen) and shows the window. It takes focus only when the app is already active.
-    func show(over host: NSWindow?) {
-        guard let window else { return }
-        if let host, host.isVisible {
-            let frame = host.frame
-            window.setFrameOrigin(NSPoint(x: frame.midX - window.frame.width / 2,
-                                          y: min(frame.maxY - 60, frame.midY + window.frame.height / 2) - window.frame.height))
-        } else {
-            window.center()
-        }
-        if NSApp.isActive { window.makeKeyAndOrderFront(nil) } else { window.orderFront(nil) }
-        NSAccessibility.post(element: window, notification: .windowCreated)
-    }
+    /// Whether "See all changes" is open.
+    public var isShowingAllChanges: Bool { notesScroll != nil }
 
-    func windowWillClose(_ notification: Notification) { onClose?() }
+    @objc private func continueTapped() { onContinue?() }
 
-    @objc private func continueTapped() { window?.performClose(nil) }
+    /// Escape works like Continue.
+    public override func cancelOperation(_ sender: Any?) { onContinue?() }
 
-    /// Escape closes it, like Continue.
-    override func cancelOperation(_ sender: Any?) { window?.performClose(nil) }
-
-    // MARK: - Layout
-
-    private func build(appName: String, version: String, icon: NSImage, accent: NSColor, pageURL: URL?) -> NSView {
-        let background = NSVisualEffectView()
-        background.material = .windowBackground
-        background.state = .active
-
+    private func build(appName: String, icon: NSImage, accent: NSColor, topMargin: CGFloat) {
+        let version = content.version
         let iconView = NSImageView(image: icon)
         iconView.imageScaling = .scaleProportionallyUpOrDown
         iconView.setAccessibilityElement(false)
@@ -155,7 +171,7 @@ final class MajorWhatsNewWindowController: NSWindowController, NSWindowDelegate 
         kicker.font = .preferredFont(forTextStyle: .subheadline)
         kicker.textColor = .secondaryLabelColor
         let headline = Self.wrapping(content.headline ?? "\(appName) \(version)", font: .systemFont(ofSize: 20, weight: .bold))
-        // Beside the 56 pt icon: the window less its margins, the icon and the gap.
+        // Beside the 56 pt icon: the view less its margins, the icon and the gap.
         headline.preferredMaxLayoutWidth = Self.width - 56 - 56 - 14
         headline.setContentCompressionResistancePriority(.required, for: .vertical)
         headline.setAccessibilityRole(.staticText)
@@ -188,8 +204,6 @@ final class MajorWhatsNewWindowController: NSWindowController, NSWindowDelegate 
         highlights.alignment = .leading
         highlights.spacing = 10
 
-        var views: [NSView] = [header, highlights]
-
         var footerItems: [NSView] = []
         if content.fullNotes != nil {
             disclosure.title = "See all changes"
@@ -200,11 +214,11 @@ final class MajorWhatsNewWindowController: NSWindowController, NSWindowDelegate 
             disclosure.font = .preferredFont(forTextStyle: .callout)
             disclosure.contentTintColor = .secondaryLabelColor
             disclosure.target = self
-            disclosure.action = #selector(toggleNotes)
+            disclosure.action = #selector(toggleAllChanges)
             disclosure.setAccessibilityExpanded(false)
             footerItems.append(disclosure)
         }
-        if let pageURL, ["http", "https"].contains(pageURL.scheme?.lowercased() ?? "") {
+        if let pageURL = content.releaseNotesURL, ["http", "https"].contains(pageURL.scheme?.lowercased() ?? "") {
             let link = LinkButton(title: "Release notes", url: pageURL)
             link.font = .preferredFont(forTextStyle: .callout)
             footerItems.append(link)
@@ -219,36 +233,31 @@ final class MajorWhatsNewWindowController: NSWindowController, NSWindowDelegate 
         footer.orientation = .horizontal
         footer.alignment = .centerY
         footer.spacing = 14
-        views.append(footer)
 
-        let stack = NSStackView(views: views)
+        let stack = NSStackView(views: [header, highlights, footer])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 18
         stack.setCustomSpacing(22, after: header)
         stack.setCustomSpacing(22, after: highlights)
         stack.translatesAutoresizingMaskIntoConstraints = false
-        background.addSubview(stack)
+        addSubview(stack)
         NSLayoutConstraint.activate([
-            background.widthAnchor.constraint(equalToConstant: Self.width),
-            stack.leadingAnchor.constraint(equalTo: background.leadingAnchor, constant: 28),
-            stack.trailingAnchor.constraint(equalTo: background.trailingAnchor, constant: -28),
-            stack.topAnchor.constraint(equalTo: background.topAnchor, constant: 36),
-            stack.bottomAnchor.constraint(equalTo: background.bottomAnchor, constant: -22),
+            widthAnchor.constraint(equalToConstant: Self.width),
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 28),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -28),
+            stack.topAnchor.constraint(equalTo: topAnchor, constant: topMargin),
+            stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -22),
             highlights.widthAnchor.constraint(equalTo: stack.widthAnchor),
             footer.widthAnchor.constraint(equalTo: stack.widthAnchor),
             titles.trailingAnchor.constraint(lessThanOrEqualTo: stack.trailingAnchor),
         ])
         self.stack = stack
         self.footer = footer
-        return background
     }
 
-    private weak var stack: NSStackView?
-    private weak var footer: NSStackView?
-
-    /// Opens or closes the complete notes, growing the window downward from its top edge.
-    @objc func toggleNotes() {
+    /// Opens or closes the complete notes. The container should grow to the new `fittingSize` (see `onResize`).
+    @objc public func toggleAllChanges() {
         guard let stack, let footer, let notes = content.fullNotes else { return }
         if let scroll = notesScroll {
             stack.removeView(scroll)
@@ -262,23 +271,7 @@ final class MajorWhatsNewWindowController: NSWindowController, NSWindowDelegate 
         let open = notesScroll != nil
         disclosure.image = NSImage(systemSymbolName: open ? "chevron.down" : "chevron.right", accessibilityDescription: nil)
         disclosure.setAccessibilityExpanded(open)
-        fit()
-    }
-
-    var isShowingAllChanges: Bool { notesScroll != nil }
-
-    private func fit() {
-        guard let window, let root = window.contentView else { return }
-        root.layoutSubtreeIfNeeded()
-        let height = root.fittingSize.height
-        var frame = window.frameRect(forContentRect: NSRect(origin: .zero, size: NSSize(width: Self.width, height: height)))
-        frame.origin = NSPoint(x: window.frame.minX, y: window.frame.maxY - frame.height)
-        // Growing for "See all changes" never runs off the bottom of the screen.
-        if let visible = (window.screen ?? NSScreen.main)?.visibleFrame, frame.minY < visible.minY {
-            frame.origin.y = min(visible.minY, visible.maxY - frame.height)
-        }
-        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        window.setFrame(frame, display: true, animate: window.isVisible && !reduceMotion)
+        onResize?()
     }
 
     private static func wrapping(_ text: String, font: NSFont) -> NSTextField {
@@ -374,6 +367,75 @@ final class MajorWhatsNewWindowController: NSWindowController, NSWindowDelegate 
             }
         }
         return output
+    }
+}
+
+/// The window's own class, so the pill never anchors to it.
+final class MajorWhatsNewWindow: NSWindow {}
+
+/// A compact window holding `WhatsNewView`, for the first launch after a major update (and, for hosts that draw their own
+/// update UI, for "What's New" from a menu). Not a sheet and not modal: the host's quit, restart and install-on-quit
+/// guards treat it like any other window.
+@MainActor
+final class MajorWhatsNewWindowController: NSWindowController, NSWindowDelegate {
+    var onClose: (() -> Void)?
+    private let view: WhatsNewView
+
+    init(content: WhatsNewContent, appName: String, icon: NSImage?, accent: NSColor?) {
+        view = WhatsNewView(content: content, appName: appName, icon: icon, accent: accent, topMargin: 36)
+        let window = MajorWhatsNewWindow(contentRect: NSRect(x: 0, y: 0, width: WhatsNewView.width, height: 300),
+                                         styleMask: [.titled, .closable, .fullSizeContentView], backing: .buffered, defer: false)
+        window.titlebarAppearsTransparent = true
+        window.titleVisibility = .hidden
+        window.title = "What's new in \(appName) \(content.version)"
+        window.isMovableByWindowBackground = true
+        window.isReleasedWhenClosed = false
+        window.standardWindowButton(.miniaturizeButton)?.isHidden = true
+        window.standardWindowButton(.zoomButton)?.isHidden = true
+        super.init(window: window)
+        window.delegate = self
+        window.contentView = view
+        view.onContinue = { [weak window] in window?.performClose(nil) }
+        view.onResize = { [weak self] in self?.fit() }
+        fit()
+    }
+
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
+
+    /// Centres over `host` (or the screen) and shows the window. It takes focus only when the app is already active.
+    func show(over host: NSWindow?) {
+        guard let window else { return }
+        if let host, host.isVisible {
+            let frame = host.frame
+            window.setFrameOrigin(NSPoint(x: frame.midX - window.frame.width / 2,
+                                          y: min(frame.maxY - 60, frame.midY + window.frame.height / 2) - window.frame.height))
+        } else {
+            window.center()
+        }
+        if NSApp.isActive { window.makeKeyAndOrderFront(nil) } else { window.orderFront(nil) }
+        NSAccessibility.post(element: window, notification: .windowCreated)
+    }
+
+    func windowWillClose(_ notification: Notification) { onClose?() }
+
+    /// Escape closes it, like Continue.
+    override func cancelOperation(_ sender: Any?) { window?.performClose(nil) }
+
+    func toggleNotes() { view.toggleAllChanges() }
+    var isShowingAllChanges: Bool { view.isShowingAllChanges }
+
+    /// Grows downward from the top edge, never off the bottom of the screen.
+    private func fit() {
+        guard let window else { return }
+        view.layoutSubtreeIfNeeded()
+        let height = view.fittingSize.height
+        var frame = window.frameRect(forContentRect: NSRect(origin: .zero, size: NSSize(width: WhatsNewView.width, height: height)))
+        frame.origin = NSPoint(x: window.frame.minX, y: window.frame.maxY - frame.height)
+        if let visible = (window.screen ?? NSScreen.main)?.visibleFrame, frame.minY < visible.minY {
+            frame.origin.y = min(visible.minY, visible.maxY - frame.height)
+        }
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        window.setFrame(frame, display: true, animate: window.isVisible && !reduceMotion)
     }
 }
 

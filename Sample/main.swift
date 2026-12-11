@@ -8,6 +8,8 @@ import AppUpdater
 //   --dark                                                                   dark appearance for the whole app
 //   --dark-window                                                            dark host window in a light app (the pill follows the window)
 //   --menubar                                                                anchor to a menu bar item instead of the window
+//   --host                                                                   host-drawn presentation: no pill; a sample top-bar
+//                                                                            control and a one-line What's New notice instead
 //   --render out.png                                                         save a composed screenshot of this app's windows (never the screen), then quit
 // `UpdaterPreview --e2e /path/to/Scratch.app` runs a real update of that copy of Offload.app from GitHub.
 let app = NSApplication.shared
@@ -18,6 +20,8 @@ app.setActivationPolicy(.regular)
     var updater: AppUpdater!
     var window: NSWindow!
     var statusItem: NSStatusItem?
+    let hostStatus = NSTextField(labelWithString: "")
+    let hostButton = NSButton(title: "", target: nil, action: nil)
 
     func value(after flag: String) -> String? {
         arguments.firstIndex(of: flag).flatMap { $0 + 1 < arguments.count ? arguments[$0 + 1] : nil }
@@ -60,10 +64,13 @@ app.setActivationPolicy(.regular)
             updater.checkNow()
             return
         }
+        let host = arguments.contains("--host")
         updater = AppUpdater(.init(
             repository: "erikrole/offload-releases", assetName: "Offload.dmg",
-            bundleIdentifier: "com.erole.Offload", displayName: "Offload", currentVersion: "1.5.2"
+            bundleIdentifier: "com.erole.Offload", displayName: "Offload", currentVersion: "1.5.2",
+            installOnQuit: { true }, presentation: host ? .host : .pill
         ))
+        if host { addHostControl() }
         if arguments.contains("--menubar") {
             let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
             item.button?.title = "Offload"
@@ -146,6 +153,51 @@ app.setActivationPolicy(.regular)
         }
     }
 }
+extension Delegate {
+    /// What a host draws in its own top bar from the updater's observable status. A real host observes it (SwiftUI, or
+    /// `withObservationTracking`); the preview just polls.
+    func addHostControl() {
+        hostStatus.font = .preferredFont(forTextStyle: .callout)
+        hostStatus.textColor = .secondaryLabelColor
+        hostButton.bezelStyle = .push
+        hostButton.controlSize = .small
+        hostButton.target = self
+        hostButton.action = #selector(hostAction)
+        let bar = NSStackView(views: [hostStatus, hostButton])
+        bar.orientation = .horizontal
+        bar.spacing = 8
+        bar.translatesAutoresizingMaskIntoConstraints = false
+        window.contentView?.addSubview(bar)
+        if let content = window.contentView {
+            NSLayoutConstraint.activate([bar.topAnchor.constraint(equalTo: content.topAnchor, constant: 12),
+                                         bar.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -14)])
+        }
+        Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.refreshHostControl() }
+        }
+    }
+
+    func refreshHostControl() {
+        var status = "", action: String?
+        if let failure = updater.visibleFailure { status = failure; action = "Retry" }
+        else if let staged = updater.stagedVersion {
+            status = updater.holdReason ?? (updater.installsOnQuit ? "\(staged) installs when you quit" : "")
+            action = "Update"
+        } else if case let .updating(version) = updater.state {
+            status = "Downloading \(version)" + (updater.downloadProgress.map { " \(Int($0 * 100))%" } ?? "")
+        } else if let notice = updater.notice { status = notice }
+        else if let whatsNew = updater.whatsNew, !whatsNew.isRead { status = "Updated to \(whatsNew.version) ·"; action = "What's New" }
+        hostStatus.stringValue = status
+        hostButton.title = action ?? ""
+        hostButton.isHidden = action == nil
+    }
+
+    @objc func hostAction() {
+        if updater.visibleFailure != nil || updater.stagedVersion != nil { updater.performPrimaryAction() }
+        else { updater.openWhatsNew() }
+    }
+}
+
 let delegate = Delegate()
 app.delegate = delegate
 app.run()

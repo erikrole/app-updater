@@ -50,6 +50,11 @@ public final class AppUpdater {
     /// How a major update's What's new is presented. See `Configuration.majorUpdates`.
     public enum MajorUpdates: Sendable { case window, pill }
 
+    /// Who draws the update UI. `.pill` (default): the floating pill. `.host`: no pill panel, hover peek or popover; the host
+    /// draws its own control from `state`, `stagedVersion`, `downloadProgress`, `holdReason`, `visibleFailure`, `notice`
+    /// and `whatsNew`, and calls `performPrimaryAction()` / `openWhatsNew()`.
+    public enum Presentation: Sendable { case pill, host }
+
     /// Where the quiet update is. Hosts can mirror it in a menu (`menuTitle`, `performPrimaryAction()`).
     public enum State: Equatable, Sendable {
         case idle
@@ -120,6 +125,12 @@ public final class AppUpdater {
         /// Release notes the app bundles for a version, in the release-body Markdown format, used before the downloaded
         /// notes. Lets a major release ship its own headline and highlights. Return nil for versions you don't cover.
         public var whatsNewNotes: (@Sendable (_ version: String) -> String?)?
+        /// The floating pill (default) or a host-drawn update control. See `Presentation`.
+        public var presentation: Presentation
+        /// Whether a major update's What's new window may open by itself now: the host is idle (nothing running, no sheet
+        /// of its own up). Asked while the launch waits for the host window; never true in that time, the window stays
+        /// closed and the host's notice (or the pill) remains. Nil means always.
+        public var canPresentWhatsNew: (@MainActor @Sendable () -> Bool)?
 
         public init(
             repository: String,
@@ -144,8 +155,12 @@ public final class AppUpdater {
             majorUpdates: MajorUpdates = .window,
             whatsNewNotes: (@Sendable (_ version: String) -> String?)? = nil,
             onEvent: (@MainActor @Sendable (Event) -> Void)? = nil,
-            onDeferred: (@MainActor @Sendable (String) -> Void)? = nil
+            onDeferred: (@MainActor @Sendable (String) -> Void)? = nil,
+            presentation: Presentation = .pill,
+            canPresentWhatsNew: (@MainActor @Sendable () -> Bool)? = nil
         ) {
+            self.presentation = presentation
+            self.canPresentWhatsNew = canPresentWhatsNew
             self.postUpdate = postUpdate
             self.tagPrefix = tagPrefix
             self.stableFeedURL = stableFeedURL
@@ -220,20 +235,26 @@ public final class AppUpdater {
     }
 
     @Observable @MainActor
-    final class Presentation {
+    final class Observed {
         var state: State = .idle
         var holdReason: String?
+        var progress: Double?
+        var failureVisible = false
+        var notice: String?
+        /// Bumped whenever the stored What's new record changes, so `whatsNew` re-renders in SwiftUI.
+        var whatsNewRevision = 0
     }
 
-    private let presentation = Presentation()
+    private let observed = Observed()
 
     /// Where the update stands. SwiftUI can observe it directly, or AppKit can use `onStateChange`.
     public internal(set) var state: State {
-        get { presentation.state }
+        get { observed.state }
         set {
-            guard newValue != presentation.state else { return }
-            presentation.state = newValue
-            presentation.holdReason = nil
+            guard newValue != observed.state else { return }
+            observed.state = newValue
+            observed.holdReason = nil
+            if case .updating = newValue {} else { observed.progress = nil }
             hiddenState = nil
             refreshPill()
             updateDockBadge()
@@ -245,10 +266,10 @@ public final class AppUpdater {
     /// Why the update is waiting, in the host's words: its `busyReason` when a download or restart was held back, or
     /// "Finish up in …" while a quit is waiting on the app. Nil otherwise. The pill shows it on hover; SwiftUI can observe it.
     public internal(set) var holdReason: String? {
-        get { presentation.holdReason }
+        get { observed.holdReason }
         set {
-            guard newValue != presentation.holdReason else { return }
-            presentation.holdReason = newValue
+            guard newValue != observed.holdReason else { return }
+            observed.holdReason = newValue
             refreshPill()
         }
     }
@@ -296,7 +317,35 @@ public final class AppUpdater {
     /// The release behind the current state, for retrying and for the "Installing vX" hover.
     private var currentRelease: ReleaseInfo?
     /// A failure is only drawn when a person asked for the check or the retry.
-    private var failureVisible = false
+    private var failureVisible: Bool {
+        get { observed.failureVisible }
+        set { observed.failureVisible = newValue }
+    }
+
+    // MARK: - Host-drawn status (observable)
+
+    /// The verified update waiting to install ("Restart to update", or on quit with `installOnQuit`). Nil otherwise.
+    public var stagedVersion: String? {
+        if case let .ready(version) = state { version } else { nil }
+    }
+
+    /// Download and verification progress, 0…1, while `state` is `.updating`; nil when unknown or not downloading.
+    public var downloadProgress: Double? { observed.progress }
+
+    /// The failure to show: only after a person asked (a manual check, a retry or a click). Launch failures stay silent.
+    public var visibleFailure: String? {
+        if case let .failed(message) = state, failureVisible { message } else { nil }
+    }
+
+    /// A short confirmation a manual check leaves for a moment ("Up to date"), nil otherwise.
+    public var notice: String? { observed.notice }
+
+    /// True when the staged update will install on the next ordinary quit (`installOnQuit` on, a stable release staged).
+    /// The host must still call `applyOnQuitIfReady()` after its own save and busy checks.
+    public var installsOnQuit: Bool {
+        guard stagedVersion != nil, let held, configuration.installOnQuit() else { return false }
+        return !held.release.isPrerelease && !ReleaseInfo.isBeta(held.release.version)
+    }
     /// A short "Up to date" confirmation after a manual check.
     private var flash: PillContent?
     private var flashTask: Task<Void, Never>?
@@ -504,6 +553,11 @@ public final class AppUpdater {
 
     /// Opens the "What's new" popover for this version, bringing the pill back if it was dismissed or expired.
     public func openWhatsNew() {
+        // Without a pill there is no popover: a host-drawn presentation opens the window for any version.
+        if configuration.presentation == .host {
+            if whatsNew != nil { presentMajorWhatsNew() }
+            return
+        }
         if previewWhatsNew?.major ?? storedWhatsNew()?.major == true, configuration.majorUpdates == .window, whatsNewTitle != nil {
             presentMajorWhatsNew()
             return
@@ -522,7 +576,7 @@ public final class AppUpdater {
     /// start the download when an update is available.
     public func performPrimaryAction() {
         // A major update's What's new pill (no window was up when it launched) opens the window.
-        if let content = pillContent(), content.clickable, content.text == "What's new" {
+        if configuration.presentation == .pill, let content = pillContent(), content.clickable, content.text == "What's new" {
             presentMajorWhatsNew()
             return
         }
@@ -545,7 +599,10 @@ public final class AppUpdater {
     /// Installs the downloaded update and relaunches. Does nothing unless the state is `.ready` (or a quit is still waiting,
     /// in which case it asks again).
     public func restartToUpdate() {
-        if let reason = configuration.busyReason() {
+        // A busy host holds the click (and says why) before anything else, but only when there is something to restart.
+        var restartable = pendingRelaunch?.helper != nil
+        if case .ready = state, held != nil, applyTask == nil { restartable = true }
+        if restartable, let reason = configuration.busyReason() {
             holdReason = reason
             configuration.onDeferred?(reason)
             return
@@ -583,10 +640,12 @@ public final class AppUpdater {
     /// keeps the app closed and preserves the previous build until the next healthy launch.
     @discardableResult
     public func applyOnQuitIfReady() -> Bool {
-        guard configuration.installOnQuit(), canCheck, let prepared = held,
+        // A check in flight doesn't block it (it never touches the disk); a download or install in progress does.
+        guard configuration.installOnQuit(), !isInstalling, stageTask == nil, applyTask == nil, let prepared = held,
               !prepared.release.isPrerelease, !ReleaseInfo.isBeta(prepared.release.version),
               configuration.busyReason() == nil, NSApp.modalWindow == nil,
               !NSApp.windows.contains(where: { $0.isSheet || $0.attachedSheet != nil }) else { return false }
+        automaticSchedule?.stop()
         held = nil
         defer { Self.cleanUp(prepared) }
         do {
@@ -673,7 +732,11 @@ public final class AppUpdater {
             guard let self else { return }
             defer { self.stageTask = nil }
             do {
-                self.held = try await self.stage(release, progress: { [weak self] in self?.pill.setProgress($0) })
+                self.held = try await self.stage(release, progress: { [weak self] fraction in
+                    guard let self, case .updating = self.state else { return }
+                    self.observed.progress = fraction
+                    self.pill.setProgress(fraction)
+                })
                 self.automaticSchedule?.downloadFinished()
                 self.state = .ready(version: release.version)
             } catch is CancellationError {
@@ -909,6 +972,7 @@ public final class AppUpdater {
                                     "dismissed": record.dismissed, "major": record.major]
         if let page = record.page { saved["page"] = page.absoluteString }
         defaults.set(saved, forKey: Keys.whatsNew)
+        observed.whatsNewRevision += 1
     }
 
     /// The "What's new" notes to show now, or nil: already opened, older than three days, for another version, or no notes.
@@ -934,7 +998,7 @@ public final class AppUpdater {
 
     private func notesPopoverContent() -> NotesPopoverContent? {
         guard let record = activeWhatsNew() else { return nil }
-        let page = record.page ?? URL(string: "https://github.com/\(configuration.repository)/releases")
+        let page = releasesPage(record)
         return NotesPopoverContent(version: record.version, bullets: QuietNotes.bullets(from: record.notes), pageURL: page)
     }
 
@@ -950,10 +1014,40 @@ public final class AppUpdater {
         }
     }
 
-    private func markWhatsNewRead() {
+    /// Marks this version's What's new read: the pill (or the host's notice, through `whatsNew.isRead`) goes away for
+    /// good. `whatsNewTitle` and `openWhatsNew()` still reopen it.
+    public func markWhatsNewRead() {
         guard previewWhatsNew == nil, var record = storedWhatsNew(), !record.dismissed else { return }
         record.dismissed = true
         save(record)
+        refreshPill()
+    }
+
+    /// This version's What's new as data, read or not, for a host-drawn notice or panel. Nil when the app wasn't just
+    /// updated to it (a fresh install, `postUpdate: .quiet`) or there are no notes. Observable in SwiftUI.
+    public var whatsNew: WhatsNewContent? {
+        _ = observed.whatsNewRevision
+        let record: WhatsNew?
+        if let preview = previewWhatsNew { record = preview }
+        else if let stored = storedWhatsNew(), stored.version == configuration.currentVersion { record = stored }
+        else { record = nil }
+        guard let record else { return nil }
+        let read = previewWhatsNew == nil
+            && (record.dismissed || Date().timeIntervalSince(record.shown) >= Self.whatsNewLifetime)
+        return WhatsNewContent(version: record.version, markdown: notesText(for: record), releaseNotesURL: releasesPage(record),
+                               isMajor: record.major, isRead: read)
+    }
+
+    /// The What's new layout for a host's own panel or sheet, with the app's name, icon and accent. Continue (Return,
+    /// Escape) calls `onContinue`; close the container there. Showing it doesn't mark it read: call `markWhatsNewRead()`.
+    public func makeWhatsNewView(onContinue: @escaping @MainActor () -> Void) -> WhatsNewView? {
+        guard let content = whatsNew else { return nil }
+        return WhatsNewView(content: content, appName: configuration.displayName, icon: configuration.style.icon,
+                            accent: configuration.style.accentColor, onContinue: onContinue)
+    }
+
+    private func releasesPage(_ record: WhatsNew) -> URL? {
+        record.page ?? URL(string: "https://github.com/\(configuration.repository)/releases")
     }
 
     private func whatsNewClosed() {
@@ -992,7 +1086,10 @@ public final class AppUpdater {
                 guard let self else { return }
                 if self.majorWindow != nil { return }
                 if self.activeWhatsNew()?.major != true { return }
-                if self.majorHostWindow() != nil { self.presentMajorWhatsNew(); return }
+                if self.majorHostWindow() != nil, self.configuration.canPresentWhatsNew?() ?? true {
+                    self.presentMajorWhatsNew()
+                    return
+                }
                 try? await Task.sleep(for: .milliseconds(250))
             }
         }
@@ -1016,13 +1113,11 @@ public final class AppUpdater {
             majorWindow.window?.makeKeyAndOrderFront(nil)
             return
         }
-        let record = previewWhatsNew ?? storedWhatsNew()
-        guard let record, let content = majorContent() else { return }
+        guard let content = whatsNew else { return }
         pill.popoverClose()
         let controller = MajorWhatsNewWindowController(
-            content: content, appName: configuration.displayName, version: record.version,
-            icon: configuration.style.icon, accent: configuration.style.accentColor,
-            pageURL: record.page ?? URL(string: "https://github.com/\(configuration.repository)/releases"))
+            content: content, appName: configuration.displayName,
+            icon: configuration.style.icon, accent: configuration.style.accentColor)
         controller.onClose = { [weak self] in
             guard let self else { return }
             self.majorWindow = nil
@@ -1129,6 +1224,8 @@ public final class AppUpdater {
     // MARK: - Pill
 
     private func refreshPill() {
+        // A host-drawn presentation never puts up the panel, so there is no hover peek or popover either.
+        guard configuration.presentation == .pill else { pill.set(nil); return }
         let content = pillContent()
         let hidden = content.map { $0.clickable && !Self.isWhatsNew($0) && (!showsFloatingActions || hiddenState == state) } ?? false
         pill.set(hidden ? nil : content)
@@ -1211,11 +1308,13 @@ public final class AppUpdater {
     private func flashPill(_ text: String) {
         flashTask?.cancel()
         flash = PillContent(indicator: .check, text: text, hoverText: nil, clickable: false)
+        observed.notice = text
         refreshPill()
         flashTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(2.5))
             guard !Task.isCancelled, let self else { return }
             self.flash = nil
+            self.observed.notice = nil
             self.refreshPill()
         }
     }
@@ -1251,6 +1350,14 @@ public final class AppUpdater {
     }
     private var held: Prepared?
     private var applyTask: Task<Void, Never>? { didSet { refreshPill() } }
+
+    /// Tests: a verified, staged update as if a download had just finished.
+    func holdStaged(_ prepared: Prepared) {
+        discardHeld()
+        held = prepared
+        currentRelease = prepared.release
+        state = .ready(version: prepared.release.version)
+    }
 
     func discardHeld() {
         guard let held else { return }

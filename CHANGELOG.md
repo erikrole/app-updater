@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **Host-drawn presentation** (opt-in, `presentation: .host`): no pill panel, hover peek or automatic popover. Hosts draw a
+  small control from new observable status (`stagedVersion`, `downloadProgress`, `visibleFailure`, `notice`, `installsOnQuit`,
+  plus `state` and `holdReason`) and call `performPrimaryAction()`. The pill stays the default.
+- **What's new as data:** `whatsNew` (`WhatsNewContent`: version, headline, highlights, full notes, release-notes URL, major,
+  read), `markWhatsNewRead()`, and `makeWhatsNewView(onContinue:)` / the public `WhatsNewView` for a host's own panel or sheet.
+  `canPresentWhatsNew` gates the major window opening by itself on the host being idle.
+- Install on quit no longer gives up when an update check happens to be in flight (a download or install still blocks it),
+  and stops the automatic schedule before swapping.
+- Upstreamed Offload's patch: `onDeferred`; a busy host holds a restart or retry click (when there is something to restart)
+  and keeps the verified download instead of failing; deferrals are `.deferred` events, not `.failed`; a background check
+  ignores results once the state moved and never re-offers the staged version.
 - **Major-update What's new window.** The first launch after a major version bump (3.8 → 4.0) opens a compact,
   non-modal window: app icon, "What's new in <App> <version>", a headline, up to five highlights, Continue, a quieter
   "See all changes" disclosure with the rest of the notes, and a Release notes link. Minor and patch updates keep the pill.

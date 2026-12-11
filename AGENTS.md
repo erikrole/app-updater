@@ -12,6 +12,12 @@ Swift 6 package, macOS 26+, AppKit only, no third-party dependencies. `swift bui
   version bump (previous version from the install record's `from`, else last seen; none → quiet). Keep it a plain window (never a
   sheet or modal, so quit/restart/install-on-quit guards are unaffected), never activate the app for it, and keep its copy to
   "What's new in <App> <version>", the headline, highlights, Continue, See all changes and Release notes. Minor/patch keep the pill.
+  Its layout is the public `WhatsNewView`, which hosts may put in their own panel or sheet.
+- `presentation: .host` (opt-in; the pill stays the default) never shows the pill panel, hover peek or popover. The host
+  draws from `stagedVersion`, `downloadProgress`, `holdReason`, `visibleFailure`, `notice` and `whatsNew`, and calls
+  `performPrimaryAction()` (same busy gates) and `openWhatsNew()` (the window, any version). The major window opens by itself
+  only over a host window while `canPresentWhatsNew` allows; otherwise only the host's notice remains. A busy click is held
+  (`holdReason`, `onDeferred`) and keeps the staged copy; it is never a failure.
   `AppUpdater.stage` downloads and verifies and holds the result; `apply` (the "Restart to update" click) swaps and relaunches. Nothing on disk changes before the click.
   Failures are silent at launch; manual checks and retries show "Update failed. Retry". Keep pill copy to: Updating, Restart to update, Update available, What's new, Update failed. Retry, Up to date, plus
   the "Installing v…" hover and the host's own `busyReason` text as a hover. The pill's right-click menu is Hide and Skip This Version.

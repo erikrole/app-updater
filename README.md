@@ -43,6 +43,8 @@ Optional configuration (all have defaults):
   "Update failed. Retry", "Update available", else nil), `performPrimaryAction()`, `retry()`, `restartToUpdate()`, and
   `state` / `onStateChange` (`.idle`, `.updating`, `.ready`, `.available`, `.failed`).
 - A host with its own window button can set `showsFloatingActions = false`, use the observable `windowActionTitle` as its label, and call `performPrimaryAction()`. Progress and What's new still use the pill. Use `menuTitle` with `performMenuAction()` to expose the same action in the app menu.
+  To draw all of it yourself, with no pill at all, use `presentation: .host` (see [Host-drawn presentation](#host-drawn-presentation)).
+- `onDeferred: { reason in … }` reports each time a busy host holds a click (restart, retry or a requested download), with its `busyReason`.
 - `style: .init(accentColor:, icon:)` tints the pill's dot and the major What's new window's dots and Continue button
   (default: system accent); `icon` replaces the app icon in that window. The other `Style` fields no longer do anything.
 - `autoInstall: { settings.autoUpdate }` (default `{ true }`) lets a launch check download a stable update on its own; wire it to a Settings switch.
@@ -66,7 +68,46 @@ Updating this package's `main` does not update an already installed app: each ho
 own checks, and ship a new build. See [the October 2026 audit](docs/audit-2026-10-23.md) for the original inventory and [host adoption verification](docs/adoption-2026-10-23.md) for the completed integrations.
 
 Preview the pill: `swift run UpdaterPreview --state updating|ready|available|busy|failed|uptodate|whatsnew|whatsnew-open|major|major-all` (`--version <v>`, `--dark`, `--dark-window`, `--menubar`,
-`--render out.png` saves a composed screenshot of the app's own windows).
+`--host` for the host-drawn presentation with a sample top-bar control, `--render out.png` saves a composed screenshot of the app's own windows).
+
+## Host-drawn presentation
+
+Opt-in for windowed hosts that want the update out of the way (Offload first). The pill stays the default everywhere else.
+
+```swift
+AppUpdater(.init(
+    repository: "…", assetName: "…",
+    busyReason: { model.busyReason },             // holds downloads, restarts and installs
+    autoInstall: { true },                        // stable updates download and verify in the background
+    installOnQuit: { true },                      // a staged update installs on an ordinary quit, without relaunching
+    presentation: .host,                          // no pill panel, no hover peek, no automatic popover
+    canPresentWhatsNew: { model.isIdle }          // a major update's window opens by itself only when idle
+))
+```
+
+Draw a small control from the observable status (SwiftUI reads it directly; AppKit can use `withObservationTracking`):
+
+| Property | Use |
+|---|---|
+| `stagedVersion` | Non-nil while a verified update waits: show an "Update" control. `installsOnQuit` says it will install on quit. |
+| `state`, `downloadProgress` | `.updating(version)` with 0…1 progress (nil when unknown). Usually not worth showing. |
+| `holdReason` | The host's `busyReason` after a click was held (also sent to `onDeferred`), or "Finish up in …" while a quit waits. |
+| `visibleFailure` | A failure only after a person asked (manual check, retry, click). Launch failures stay silent. |
+| `notice` | "Up to date" for a moment after a manual check. |
+| `whatsNew` | `WhatsNewContent` for this version: `version`, `headline`, `highlights`, `fullNotes`, `releaseNotesURL`, `isMajor`, `isRead`. Nil on a fresh install or without notes. |
+
+The control calls `performPrimaryAction()`, which keeps every busy gate: restart when staged, retry after a failure,
+download when one is offered. For What's new, show a one-line "Updated to X · What's New" notice while
+`whatsNew?.isRead == false`. Its click calls `openWhatsNew()` (the compact window, for any version), or put
+`makeWhatsNewView(onContinue:)` (a `WhatsNewView`, `WhatsNewView.width` wide; resize to `fittingSize` from `onResize`) in
+your own panel or sheet and call `markWhatsNewRead()`. A major update's window opens by itself at launch only over a
+visible host window and while `canPresentWhatsNew` returns true; if that doesn't happen within 10 s, only the notice remains.
+It is marked read once shown. Help → `whatsNewTitle` / `openWhatsNew()` reopens it.
+
+Install on quit: in `applicationShouldTerminate`, after the host's own save and busy checks pass, call
+`applyOnQuitIfReady()` and return `.terminateNow`. It refuses while busy, while a download or install runs, with a sheet or
+modal up, or for a beta. It swaps the verified copy in place, keeps the previous build as a backup until the new version
+acknowledges its launch, and does not reopen the app.
 
 ## Major updates: the What's new window
 
