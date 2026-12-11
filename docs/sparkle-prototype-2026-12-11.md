@@ -38,3 +38,16 @@ retries every 30 s until the host is free. Click → relaunch into 1.0.5 re-veri
 ## Next
 
 The pill itself is under review: updates should stay out of the way, never look broken, and still clearly invite an install.
+
+## Host-drawn prompt (replaces the pill for StatBar)
+
+`presentation: .host` draws no pill. `prompt` (`UpdatePrompt`, `@Observable`) carries the phase, escalation, highlights and
+hold reason; `UpdateBanner` is the in-layout SwiftUI view and `NSImage.withUpdateBadge()` puts an accent dot on a menu bar
+or toolbar image. Background downloads are invisible. Ready → a dot on the icon plus one row ("Installs when you quit",
+Restart). After `escalationDelay` (3 days) or for a critical appcast item → a card with up to three release-note
+highlights, Later and Restart Now; Later waits another delay. Manual checks show progress, failure (Retry) and Up to date.
+
+StatBar puts the banner under its header and the dot on its status item. Rig (Dec 11): dot shown and announced ("Update
+ready"); quitting installed 1.0.5. Banner states were rendered in a harness (light and dark); the popover itself could not
+be opened by automation, so the live banner click was not exercised (it calls the same `performPrimaryAction` as the
+verified Restart path).

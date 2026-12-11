@@ -25,6 +25,10 @@ public final class SparkleUpdater: NSObject {
         /// How often automatic checks run. Sparkle's minimum is one hour.
         public var checkInterval: TimeInterval
         public var accentColor: NSColor?
+        /// `.pill` floats AppUpdater's pill; `.host` draws nothing and leaves `prompt` to the host's own layout.
+        public var presentation: Presentation
+        /// How long a ready update waits before `prompt.isEscalated` (critical updates escalate at once).
+        public var escalationDelay: TimeInterval
 
         public init(
             feedURL: URL? = nil,
@@ -32,8 +36,12 @@ public final class SparkleUpdater: NSObject {
             autoInstall: @escaping @Sendable () -> Bool = { true },
             onDeferred: (@MainActor @Sendable (String) -> Void)? = nil,
             checkInterval: TimeInterval = 3600,
-            accentColor: NSColor? = nil
+            accentColor: NSColor? = nil,
+            presentation: Presentation = .pill,
+            escalationDelay: TimeInterval = 3 * 24 * 60 * 60
         ) {
+            self.presentation = presentation
+            self.escalationDelay = escalationDelay
             self.feedURL = feedURL
             self.busyReason = busyReason
             self.autoInstall = autoInstall
@@ -42,6 +50,8 @@ public final class SparkleUpdater: NSObject {
             self.accentColor = accentColor
         }
     }
+
+    public enum Presentation: Sendable { case pill, host }
 
     /// Where the update is, mirroring `AppUpdater.State`.
     public typealias State = AppUpdater.State
@@ -57,6 +67,10 @@ public final class SparkleUpdater: NSObject {
 
     public weak var hostView: NSView? { didSet { pill.refresh() } }
     public var onStateChange: (@MainActor (State) -> Void)?
+    /// The host-drawn surface (`UpdateBanner`, `NSImage.withUpdateBadge`). Kept current in either presentation.
+    public let prompt: UpdatePrompt
+    /// Called after `prompt` changes, for hosts that draw outside SwiftUI (a status item's image).
+    public var onPromptChange: (@MainActor () -> Void)?
 
     public private(set) var state: State = .idle {
         didSet { if state != oldValue { render(); onStateChange?(state) } }
@@ -84,10 +98,22 @@ public final class SparkleUpdater: NSObject {
     private var installWhenReady = false
     /// Retries a download a busy host held back, once the host is free.
     private var busyRetryTask: Task<Void, Never>?
+    /// When the current ready update became ready (or was last put off with Later).
+    private var readySince: Date?
+    private var isCritical = false
+    private var highlights: [String] = []
+    private var downloadProgress: Double?
+    private var showsUpToDate = false
+    private var escalationTask: Task<Void, Never>?
 
     public init(_ configuration: Configuration = .init()) {
         self.configuration = configuration
+        let name = Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String
+            ?? Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String ?? "This app"
+        prompt = UpdatePrompt(appName: name)
         super.init()
+        prompt.onPrimary = { [weak self] in self?.performPrimaryAction() }
+        prompt.onLater = { [weak self] in self?.putOffEscalation() }
         pill.anchorView = { [weak self] in self?.hostView ?? NSApp.mainWindow?.contentView }
         pill.accent = { [weak self] in self?.configuration.accentColor ?? .controlAccentColor }
         pill.onClick = { [weak self] in self?.performPrimaryAction() }
@@ -202,6 +228,8 @@ public final class SparkleUpdater: NSObject {
     // MARK: - Pill
 
     private func render() {
+        syncPrompt()
+        guard configuration.presentation == .pill else { pill.set(nil); return }
         if let transient { pill.set(transient); return }
         let content: PillContent? = switch state {
         case .idle:
@@ -221,13 +249,66 @@ public final class SparkleUpdater: NSObject {
     private func showTransient(_ content: PillContent, for duration: Duration = .seconds(3)) {
         transientTask?.cancel()
         transient = content
+        showsUpToDate = content.indicator == .check
         render()
         transientTask = Task { [weak self] in
             try? await Task.sleep(for: duration)
             guard !Task.isCancelled else { return }
             self?.transient = nil
+            self?.showsUpToDate = false
             self?.render()
         }
+    }
+
+    // MARK: - Host-drawn prompt
+
+    private func syncPrompt() {
+        let phase: UpdatePrompt.Phase = switch state {
+        case .idle: showsUpToDate ? .upToDate : .none
+        // Background downloads stay invisible; only a check the person asked for shows progress.
+        case let .updating(version): manualSession || installWhenReady
+            ? .downloading(version: version, progress: downloadProgress) : .none
+        case let .available(version): .available(version: version)
+        case let .ready(version): .ready(version: version)
+        case let .failed(message): .failed(message: message)
+        }
+        if case .ready = phase {
+            if readySince == nil { readySince = Date() }
+            scheduleEscalation()
+        } else {
+            readySince = nil
+            escalationTask?.cancel()
+        }
+        let escalated = readySince.map {
+            UpdatePrompt.isEscalated(readySince: $0, now: Date(), delay: configuration.escalationDelay, critical: isCritical)
+        } ?? false
+        var changed = false
+        if prompt.phase != phase { prompt.phase = phase; changed = true }
+        if prompt.isEscalated != escalated { prompt.isEscalated = escalated; changed = true }
+        if prompt.holdReason != holdReason { prompt.holdReason = holdReason; changed = true }
+        if prompt.highlights != highlights { prompt.highlights = highlights }
+        if changed { onPromptChange?() }
+    }
+
+    private func scheduleEscalation() {
+        guard let readySince, !prompt.isEscalated, escalationTask == nil || escalationTask?.isCancelled == true else { return }
+        let remaining = readySince.addingTimeInterval(configuration.escalationDelay).timeIntervalSinceNow
+        escalationTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(max(0, remaining) + 1))
+            guard !Task.isCancelled else { return }
+            self?.escalationTask = nil
+            self?.syncPrompt()
+        }
+    }
+
+    /// Later on the escalated card: back to the quiet row for another escalation delay.
+    private func putOffEscalation() {
+        guard case .ready = state else { return }
+        isCritical = false
+        readySince = Date()
+        escalationTask?.cancel()
+        escalationTask = nil
+        syncPrompt()
     }
 
     private func pillMenu() -> NSMenu? {
@@ -266,6 +347,8 @@ extension SparkleUpdater: SPUUserDriver {
     public func showUpdateFound(with appcastItem: SUAppcastItem, state userState: SPUUserUpdateState,
                                 reply: @escaping (SPUUserUpdateChoice) -> Void) {
         let version = appcastItem.displayVersionString
+        isCritical = appcastItem.isCriticalUpdate
+        highlights = UpdatePrompt.highlights(fromNotes: appcastItem.itemDescription)
         let wantsDownload = userState.userInitiated || configuration.autoInstall()
         if userState.stage != .notDownloaded {
             // Downloaded earlier; installing now relaunches.
@@ -305,6 +388,7 @@ extension SparkleUpdater: SPUUserDriver {
     public func showDownloadInitiated(cancellation: @escaping () -> Void) {
         expectedBytes = 0
         receivedBytes = 0
+        downloadProgress = nil
         if case let .available(version) = state { set(.updating(version: version)) }
         else if case .idle = state { set(.updating(version: "")) }
     }
@@ -316,10 +400,20 @@ extension SparkleUpdater: SPUUserDriver {
     public func showDownloadDidReceiveData(ofLength length: UInt64) {
         receivedBytes += length
         guard expectedBytes > 0 else { return }
-        pill.setProgress(min(1, Double(receivedBytes) / Double(expectedBytes)))
+        let fraction = min(1, Double(receivedBytes) / Double(expectedBytes))
+        pill.setProgress(fraction)
+        // Whole percents only, so SwiftUI hosts redraw at most a hundred times.
+        if (fraction * 100).rounded(.down) != ((downloadProgress ?? -1) * 100).rounded(.down) {
+            downloadProgress = fraction
+            syncPrompt()
+        }
     }
 
-    public func showDownloadDidStartExtractingUpdate() { pill.setProgress(nil) }
+    public func showDownloadDidStartExtractingUpdate() {
+        pill.setProgress(nil)
+        downloadProgress = nil
+        syncPrompt()
+    }
     public func showExtractionReceivedProgress(_ progress: Double) {}
 
     public func showReady(toInstallAndRelaunch reply: @escaping (SPUUserUpdateChoice) -> Void) {
