@@ -1,16 +1,24 @@
 import AppKit
 
 /// What the pill shows right now. Copy stays this short on purpose.
-struct PillContent: Equatable {
-    enum Indicator: Equatable { case spinner, dot, warning, check }
-    var indicator: Indicator
-    var text: String
+package struct PillContent: Equatable {
+    package enum Indicator: Equatable { case spinner, dot, warning, check }
+    package var indicator: Indicator
+    package var text: String
     /// Replaces `text` while the pointer is over the pill ("Installing v1.5.3").
-    var hoverText: String?
+    package var hoverText: String?
     /// Whether clicking does anything. A spinner-only pill ignores clicks.
-    var clickable: Bool
+    package var clickable: Bool
     /// Whether hovering or clicking opens the release-notes popover.
-    var opensNotes: Bool = false
+    package var opensNotes: Bool = false
+
+    package init(indicator: Indicator, text: String, hoverText: String? = nil, clickable: Bool, opensNotes: Bool = false) {
+        self.indicator = indicator
+        self.text = text
+        self.hoverText = hoverText
+        self.clickable = clickable
+        self.opensNotes = opensNotes
+    }
 }
 
 /// What the "What's new" popover shows.
@@ -23,7 +31,7 @@ struct NotesPopoverContent {
 /// The small floating pill anchored to the top-right of the host's window or view (or under a menu bar item).
 /// It is a borderless child panel, so it never takes focus, never changes the host's layout and follows the window.
 @MainActor
-final class PillController: NSObject, NSPopoverDelegate {
+package final class PillController: NSObject, NSPopoverDelegate {
     /// The pill's label font. It follows the system's text style sizes rather than a fixed point size.
     static let font = NSFont.systemFont(ofSize: NSFont.preferredFont(forTextStyle: .callout).pointSize, weight: .medium)
     static let height: CGFloat = max(26, ceil(font.ascender - font.descender + font.leading) + 11)
@@ -31,16 +39,16 @@ final class PillController: NSObject, NSPopoverDelegate {
     /// The widest the pill gets under a menu bar item, or when the anchor is unknown.
     static let maximumWidth: CGFloat = 360
 
-    var onClick: (() -> Void)?
+    package var onClick: (() -> Void)?
     /// Asked for the pill's right-click menu. Return nil for none.
-    var menuProvider: (() -> NSMenu?)?
+    package var menuProvider: (() -> NSMenu?)?
     /// Asked for the popover's content when the pill opens the notes. Return nil for nothing to show.
     var notesProvider: (() -> NotesPopoverContent?)?
     /// Called when the popover opens. `deliberate` is true for a click or an explicit request, false for a hover.
     var onNotesOpened: ((_ deliberate: Bool) -> Void)?
     var onNotesClosed: (() -> Void)?
-    var anchorView: () -> NSView? = { nil }
-    var accent: () -> NSColor = { .controlAccentColor }
+    package var anchorView: () -> NSView? = { nil }
+    package var accent: () -> NSColor = { .controlAccentColor }
 
     private(set) var content: PillContent?
     private var panel: NSPanel?
@@ -54,7 +62,7 @@ final class PillController: NSObject, NSPopoverDelegate {
     private weak var observedAnchor: NSView?
     private var anchorObserver: NSObjectProtocol?
 
-    override init() {
+    override package init() {
         super.init()
         let center = NotificationCenter.default
         for name in [NSWindow.didResizeNotification, NSWindow.didMoveNotification, NSWindow.didBecomeMainNotification,
@@ -70,14 +78,14 @@ final class PillController: NSObject, NSPopoverDelegate {
         if let anchorObserver { NotificationCenter.default.removeObserver(anchorObserver) }
     }
 
-    var isVisible: Bool { panel?.isVisible == true }
+    package var isVisible: Bool { panel?.isVisible == true }
     var panelWindow: NSWindow? { panel }
     var isPopoverShown: Bool { popover?.isShown == true }
     var view: NSView? { pillView }
 
     // MARK: - Content
 
-    func set(_ new: PillContent?) {
+    package func set(_ new: PillContent?) {
         guard new != content else { return }
         let old = content
         content = new
@@ -96,13 +104,13 @@ final class PillController: NSObject, NSPopoverDelegate {
     }
 
     /// Download progress from 0 to 1 for the "Updating" pill's ring; nil goes back to the spinner.
-    func setProgress(_ fraction: Double?) {
+    package func setProgress(_ fraction: Double?) {
         guard content?.indicator == .spinner else { return }
         pillView?.progress = fraction
     }
 
     /// Re-reads the accent colour and anchor, for example after the host changed `hostView`.
-    func refresh() {
+    package func refresh() {
         guard let content else { return }
         pillView?.apply(content, hovering: hovering, accent: accent())
         resize(animated: false)
@@ -311,7 +319,7 @@ final class PillController: NSObject, NSPopoverDelegate {
 
     func popoverClose() { popover?.close() }
 
-    nonisolated func popoverDidClose(_ notification: Notification) {
+    nonisolated package func popoverDidClose(_ notification: Notification) {
         MainActor.assumeIsolated {
             popover = nil
             onNotesClosed?()
