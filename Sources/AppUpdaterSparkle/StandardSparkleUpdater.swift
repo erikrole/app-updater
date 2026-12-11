@@ -1,15 +1,17 @@
 import AppKit
+import Observation
 @preconcurrency import Sparkle
 
 /// Presents Sparkle's own update interface. Scheduled checks offer the update without preparing
 /// an installer. A host can separately opt in to preparing an offered update during an approved quit.
 @MainActor
+@Observable
 public final class StandardSparkleUpdater: NSObject {
     private let busyReason: @MainActor () -> String?
     private let onDeferred: @MainActor (String) -> Void
     private let quitPreparationLimit: Duration
     private var updater: SPUUpdater?
-    private lazy var driver = UserDriver(hostBundle: .main, delegate: nil)
+    @ObservationIgnored private lazy var driver = UserDriver(hostBundle: .main, delegate: nil)
     private var offer: ((SPUUserUpdateChoice) -> Void)?
     private var offerID: UUID?
     private var hasDeferredOffer = false
