@@ -11,6 +11,7 @@ public final class StandardSparkleUpdater: NSObject {
     private var updater: SPUUpdater?
     private lazy var driver = UserDriver(hostBundle: .main, delegate: nil)
     private var offer: ((SPUUserUpdateChoice) -> Void)?
+    private var offerID: UUID?
     private var hasDeferredOffer = false
     private var quitCompletion: (@MainActor (Bool) -> Void)?
     private var quitTimeout: Task<Void, Never>?
@@ -18,6 +19,7 @@ public final class StandardSparkleUpdater: NSObject {
     private var abortApprovedQuit = false
 
     public private(set) var isAwaitingRelaunch = false
+    public var isPreparingForApprovedQuit: Bool { quitCompletion != nil }
 
     public init(busyReason: @escaping @MainActor () -> String? = { nil },
                 onDeferred: @escaping @MainActor (String) -> Void = { _ in },
@@ -59,21 +61,26 @@ public final class StandardSparkleUpdater: NSObject {
             onDeferred("The update is taking longer than expected. The app will stay open.")
             settleQuit(ready: false)
         }
-        if let offer { offer(.install) } else { updater?.checkForUpdatesInBackground() }
+        if let offer {
+            offer(.install)
+            driver.dismissOfferInterface()
+        } else {
+            updater?.checkForUpdatesInBackground()
+        }
         return true
     }
 
     private func start() -> SPUUpdater? {
         if let updater { return updater }
         driver.owner = self
-        let updater = SPUUpdater(hostBundle: .main, applicationBundle: .main, userDriver: driver, delegate: nil)
+        let updater = SPUUpdater(hostBundle: .main, applicationBundle: .main, userDriver: driver, delegate: self)
+        updater.automaticallyDownloadsUpdates = false
         do {
             try updater.start()
         } catch {
             NSLog("Sparkle could not start: %@", error.localizedDescription)
             return nil
         }
-        updater.automaticallyDownloadsUpdates = false
         self.updater = updater
         return updater
     }
@@ -119,14 +126,25 @@ public final class StandardSparkleUpdater: NSObject {
                 }
                 return
             }
-            if !prepared, !appcastItem.isInformationOnlyUpdate { owner?.offer = reply }
-            super.showUpdateFound(with: appcastItem, state: state) { [weak self] choice in
-                guard let owner = self?.owner else { reply(.dismiss); return }
+            guard let owner else { reply(.dismiss); return }
+            let offerID = UUID()
+            owner.offerID = offerID
+            let respond: (SPUUserUpdateChoice) -> Void = { [weak owner] choice in
+                guard let owner, owner.offerID == offerID else { return }
+                owner.offerID = nil
                 owner.offer = nil
-                guard owner.quitCompletion == nil else { return }
-                owner.hasDeferredOffer = choice == .dismiss && !prepared && !appcastItem.isInformationOnlyUpdate
-                owner.choose(choice, alreadyPrepared: prepared, reply: reply)
+                reply(choice)
             }
+            if !prepared, !appcastItem.isInformationOnlyUpdate { owner.offer = respond }
+            super.showUpdateFound(with: appcastItem, state: state) { [weak owner] choice in
+                guard let owner, owner.offerID == offerID else { return }
+                owner.hasDeferredOffer = choice == .dismiss && !prepared && !appcastItem.isInformationOnlyUpdate
+                owner.choose(choice, alreadyPrepared: prepared, reply: respond)
+            }
+        }
+
+        func dismissOfferInterface() {
+            super.dismissUpdateInstallation()
         }
 
         override func showUpdateNotFoundWithError(_ error: any Error, acknowledgement: @escaping () -> Void) {
@@ -177,11 +195,25 @@ public final class StandardSparkleUpdater: NSObject {
 
         override func dismissUpdateInstallation() {
             owner?.offer = nil
+            owner?.offerID = nil
             owner?.downloadCancellation = nil
             owner?.abortApprovedQuit = false
             owner?.isAwaitingRelaunch = false
             owner?.settleQuit(ready: false)
             super.dismissUpdateInstallation()
+        }
+    }
+}
+
+
+extension StandardSparkleUpdater: SPUUpdaterDelegate {
+    public nonisolated func updater(_ updater: SPUUpdater, didFinishUpdateCycleFor updateCheck: SPUUpdateCheck,
+                                   error: (any Error)?) {
+        MainActor.assumeIsolated {
+            abortApprovedQuit = false
+            if quitCompletion != nil {
+                settleQuit(ready: error == nil)
+            }
         }
     }
 }
