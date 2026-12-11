@@ -461,12 +461,12 @@ final class EventTests: XCTestCase {
         XCTAssertEqual(log.events.map(\.kind), [.shown, .skipped])
     }
 
-    func testAcceptedThenFailedCarriesTheReason() async {
+    func testAcceptedThenDeferredCarriesTheReason() async {
         let log = Log()
         let updater = make(busy: "Busy copying.", log: log)
         do { try await updater.install(release, progress: { _ in }, status: { _ in }); XCTFail() } catch {}
         await settle()
-        XCTAssertEqual(log.events.map(\.kind), [.accepted, .failed])
+        XCTAssertEqual(log.events.map(\.kind), [.accepted, .deferred])
         XCTAssertEqual(log.events.last?.error, "Busy copying.")
         XCTAssertEqual(log.events.last?.toVersion, "2.0")
     }
