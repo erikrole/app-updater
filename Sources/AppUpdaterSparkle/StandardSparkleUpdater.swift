@@ -20,6 +20,8 @@ public final class StandardSparkleUpdater: NSObject {
 
     public var allowsScheduledOffers: @MainActor () -> Bool = { true }
     public var onUpdateOffered: (@MainActor () -> Void)?
+    /// True from the start of update preparation through the relaunch handoff.
+    public private(set) var isInstalling = false
     public private(set) var isAwaitingRelaunch = false
     public var isPreparingForApprovedQuit: Bool { quitCompletion != nil }
 
@@ -110,6 +112,7 @@ public final class StandardSparkleUpdater: NSObject {
                 reply(alreadyPrepared ? .skip : .dismiss)
                 return
             }
+            isInstalling = true
             if alreadyPrepared { isAwaitingRelaunch = true }
         } else if alreadyPrepared, choice == .dismiss {
             // Dismissing a prepared update leaves Sparkle's install-on-exit active.
@@ -174,6 +177,7 @@ public final class StandardSparkleUpdater: NSObject {
         override func showDownloadInitiated(cancellation: @escaping () -> Void) {
             owner?.downloadCancellation = cancellation
             if owner?.abortApprovedQuit == true { cancellation(); return }
+            owner?.isInstalling = true
             super.showDownloadInitiated(cancellation: cancellation)
         }
 
@@ -202,6 +206,7 @@ public final class StandardSparkleUpdater: NSObject {
 
         override func showInstallingUpdate(withApplicationTerminated applicationTerminated: Bool,
                                            retryTerminatingApplication: @escaping () -> Void) {
+            owner?.isInstalling = true
             owner?.isAwaitingRelaunch = true
             super.showInstallingUpdate(withApplicationTerminated: applicationTerminated,
                                        retryTerminatingApplication: retryTerminatingApplication)
@@ -212,6 +217,7 @@ public final class StandardSparkleUpdater: NSObject {
             owner?.offerID = nil
             owner?.downloadCancellation = nil
             owner?.abortApprovedQuit = false
+            owner?.isInstalling = false
             owner?.isAwaitingRelaunch = false
             owner?.settleQuit(ready: false)
             super.dismissUpdateInstallation()
@@ -225,6 +231,8 @@ extension StandardSparkleUpdater: SPUUpdaterDelegate {
                                    error: (any Error)?) {
         MainActor.assumeIsolated {
             abortApprovedQuit = false
+            isInstalling = false
+            isAwaitingRelaunch = false
             if quitCompletion != nil {
                 settleQuit(ready: error == nil)
             }
