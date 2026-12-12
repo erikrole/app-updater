@@ -10,7 +10,13 @@ permissions:
   contents: read
 jobs:
   test:
-    if: github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'macos-ci')
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.action == 'labeled' && github.event.label.name == 'macos-ci') ||
+      (github.event.action != 'labeled' && contains(github.event.pull_request.labels.*.name, 'macos-ci'))
+    concurrency:
+      group: ${{ github.workflow }}-${{ github.ref }}
+      cancel-in-progress: true
     runs-on: xcode-27
     steps:
       - uses: actions/checkout@v7

@@ -1,0 +1,6 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/.."
+swift build -Xswiftc -warnings-as-errors
+swift test -Xswiftc -warnings-as-errors
+scripts/test-release-notes.sh
