@@ -21,7 +21,7 @@ Screenshots: [updating](docs/quiet-updates/updating.png), [restart](docs/quiet-u
 
 ## Integrate (5 lines)
 
-1. Add the package: `.package(url: "https://github.com/erikrole/AppUpdater", revision: "<reviewed-commit>")`, product `AppUpdater`.
+1. Add the package: `.package(url: "https://github.com/erikrole/app-updater", revision: "<reviewed-commit>")`, product `AppUpdater`.
 2. Keep the app's version in `CFBundleShortVersionString` and publish each release to `<name>-releases` with a tag
    like `v1.5.3`, a `<Name>.dmg` or `<Name>.zip` asset (also accepts `<Name>-1.5.3-arm64.zip`, universal, and versioned names) and the notes as the release body.
 3. In your app delegate:
