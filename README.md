@@ -10,7 +10,7 @@ row of their menu (`updater.menuItem`). No Sparkle, no appcast, no helper tool.
 |---|---|
 | dot **Update** | a newer release was found but not downloaded (auto-install off, or a beta); a click downloads it |
 | spinner **Updating** (hover: *Installing v1.5.3*) | downloading and verifying; becomes Restart |
-| dot **Restart** | the update is verified and waiting; a click installs and relaunches. It never nags |
+| dot **Restart to Update** | the update is verified and waiting; a click installs and relaunches once the host is idle |
 | dot **What's new** | first launch after an update: hover or click opens a popover with 2 to 5 bullets from the release body and a *Full notes* link. Gone once opened or after 3 days; not shown when the release has no notes |
 | **Update failed. Retry** | shown after a manual check or a retry; at launch a failure is silent and retried at the next launch |
 
@@ -47,8 +47,8 @@ Optional configuration (all have defaults):
   With it off, or for a beta, the button reads "Update" and a click starts the download. A busy host waits for the next launch;
   a version that failed twice stops downloading by itself (retry from the menu or the button). A manual check always downloads.
 - `channel: { settings.beta ? .beta : .production }` picks stable or beta releases.
-- `busyReason: { model.isCopying ? "Offload is busy with a copy." : nil }` holds the update back and shows the reason.
-  It is checked before the download and again right before the swap.
+- `busyReason: { model.isCopying ? "Offload is busy with a copy." : nil }` holds the update before download and again before the swap.
+  Use `onDeferred` to show that reason when a user clicks an update action. A blocked restart keeps the verified download.
 - `fallbackNotes: "…"` is shown when a release has no notes and none were cached from an earlier fetch. Notes are cached
   per version in `~/Library/Caches/AppUpdater/<bundle id>/`, so the window is never empty.
 - `minimumCheckInterval` (default 6 hours), `teamID` (default `T26T3G8C7Q`), `displayName`, `bundleIdentifier`, `appURL`.
@@ -135,7 +135,7 @@ can't hold up the update). It can't change the flow. Every event carries `fromVe
 | `shown` | the "Update" button appeared (`trigger`: `.launch` or `.manual`) |
 | `accepted` | a download started (again on a retry) |
 | `skipped` | `skip(_:)` was called (the version is then ignored by launch checks) |
-| `deferred` | no longer sent (there is no window to dismiss) |
+| `deferred` | an attempt reached a temporary hold such as active work or another updater’s install lock |
 | `installed` | the **new** version, on its first launch after a successful update (same moment as the What's new button) |
 | `failed` | the install failed; `error` says why |
 

@@ -24,12 +24,14 @@ final class QuietNotesTests: XCTestCase {
 final class QuietUpdateTests: XCTestCase {
     private let day: TimeInterval = 24 * 3600
 
-    private func make(version: String = "2.0", defaults: UserDefaults? = nil, fallback: String? = nil, busy: String? = nil) -> AppUpdater {
+    private func make(version: String = "2.0", defaults: UserDefaults? = nil, fallback: String? = nil, busy: String? = nil,
+                      onDeferred: (@MainActor @Sendable (String) -> Void)? = nil) -> AppUpdater {
         _ = NSApplication.shared
         let updater = AppUpdater(
             .init(repository: "a/b", assetName: "A.dmg", bundleIdentifier: "com.x.A.\(UUID().uuidString)",
-                  appURL: FileManager.default.temporaryDirectory.appending(path: "Nope-\(UUID().uuidString).app"),
-                  currentVersion: version, busyReason: { busy }, fallbackNotes: fallback, autoInstall: { false }),
+                  appURL: FileManager.default.temporaryDirectory.appending(path: "Nope-\(UUID().uuidString)/Test.app"),
+                  currentVersion: version, busyReason: { busy }, fallbackNotes: fallback, autoInstall: { false },
+                  onDeferred: onDeferred),
             defaults: defaults ?? testDefaults("QuietUpdateTests"))
         addTeardownBlock { updater.pill.set(nil) }
         return updater
@@ -46,7 +48,7 @@ final class QuietUpdateTests: XCTestCase {
         updater.state = .updating(version: "2.1.0")
         XCTAssertEqual(updater.pillContent(), PillContent(indicator: .spinner, text: "Updating", hoverText: "Installing v2.1.0", clickable: false))
         updater.state = .ready(version: "2.1.0")
-        XCTAssertEqual(updater.pillContent()?.text, "Restart")
+        XCTAssertEqual(updater.pillContent()?.text, "Restart to Update")
         XCTAssertEqual(updater.pillContent()?.clickable, true)
         XCTAssertEqual(updater.menuTitle, "Restart to update")
         updater.state = .idle
@@ -81,12 +83,46 @@ final class QuietUpdateTests: XCTestCase {
         XCTAssertEqual(updater.failureCount(for: "2.1"), 0)
     }
 
-    func testBusyHostOnAManualCheckShowsTheReason() async {
-        let updater = make(busy: "Copying.")
+    func testBusyHostOnAManualCheckShowsTheReasonAndKeepsTheOffer() async {
+        var reasons: [String] = []
+        let updater = make(busy: "Copying.", onDeferred: { reasons.append($0) })
         updater.startStaging(ReleaseInfo(version: "2.1", notes: "", downloadURL: URL(string: "https://github.com/a/b/A.dmg")!), visibleFailure: true)
         for _ in 0..<20 { await Task.yield() }
-        XCTAssertEqual(updater.state, .failed(message: "Copying."))
-        XCTAssertEqual(updater.pillContent()?.text, "Update failed. Retry")
+        XCTAssertEqual(reasons, ["Copying."])
+        XCTAssertEqual(updater.state, .available(version: "2.1"))
+        XCTAssertEqual(updater.failureCount(for: "2.1"), 0)
+    }
+
+    func testBlockedRestartExplainsOnClickAndRemainsReady() {
+        var reasons: [String] = []
+        let updater = make(busy: "Copying.", onDeferred: { reasons.append($0) })
+        updater.state = .ready(version: "2.1")
+        XCTAssertTrue(reasons.isEmpty)
+        updater.performPrimaryAction()
+        XCTAssertEqual(reasons, ["Copying."])
+        XCTAssertEqual(updater.state, .ready(version: "2.1"))
+        XCTAssertFalse(updater.isInstalling)
+    }
+
+    func testBusySwapPreservesTheVerifiedDownloadForRetry() async throws {
+        let updater = make(busy: "Copying.")
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let staged = root.appending(path: "Verified.app")
+        try FileManager.default.createDirectory(at: staged, withIntermediateDirectories: false)
+        let lease = try UpdateInstaller.InstallationLock(destination: root.appending(path: "Test.app"))
+        let release = ReleaseInfo(version: "2.1", notes: "", downloadURL: URL(string: "https://github.com/a/b/A.dmg")!)
+        let prepared = AppUpdater.Prepared(staged: staged, workDirectory: root, lease: lease, release: release)
+        do {
+            try await updater.apply(prepared, status: { _ in XCTFail("A blocked update must not reach the swap") },
+                                    keepStagedOnDeferral: true)
+            XCTFail("Expected a deferral")
+        } catch {
+            XCTAssertEqual((error as? UpdateInstaller.Failure)?.isDeferral, true)
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: staged.path))
+        XCTAssertFalse(updater.isInstalling)
     }
 
     func testRestartDoesNothingUnlessReady() {
@@ -260,14 +296,15 @@ final class QuietUpdateTests: XCTestCase {
     }
 
     func testRetryRestartsTheDownloadOfTheReleaseThatFailed() async {
-        let updater = make(busy: "Copying.")
+        let updater = make()
+        let expected = AppUpdater.State.failed(message: "Test.app is in a folder this Mac user can't change.")
         let release = ReleaseInfo(version: "2.1", notes: "", downloadURL: URL(string: "https://github.com/a/b/A.dmg")!)
         updater.startStaging(release, visibleFailure: true)
         for _ in 0..<20 { await Task.yield() }
-        XCTAssertEqual(updater.state, .failed(message: "Copying."))
+        XCTAssertEqual(updater.state, expected)
         updater.performPrimaryAction()
         XCTAssertEqual(updater.state, .updating(version: "2.1"), "a click on the failed pill starts over")
         for _ in 0..<20 { await Task.yield() }
-        XCTAssertEqual(updater.state, .failed(message: "Copying."))
+        XCTAssertEqual(updater.state, expected)
     }
 }

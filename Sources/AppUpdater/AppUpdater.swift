@@ -85,6 +85,8 @@ public final class AppUpdater {
         /// Called on the main actor, after the fact and never inline, for each step of the update flow. It cannot
         /// change the flow. Keep it quick (queue the event; don't do network work in it).
         public var onEvent: (@MainActor @Sendable (Event) -> Void)?
+        /// Explains a temporary hold on an update action the user requested.
+        public var onDeferred: (@MainActor @Sendable (String) -> Void)?
         /// Used for the "What's new" pill when a release has no notes and none were cached from an earlier fetch.
         public var fallbackNotes: String?
         /// What the new version does the first time it opens after an update: the "UPDATED" window (default), or nothing at all
@@ -124,7 +126,8 @@ public final class AppUpdater {
             channel: @escaping @Sendable () -> UpdateChannel = { .production },
             autoInstall: @escaping @Sendable () -> Bool = { true },
             tagPrefix: String? = nil,
-            onEvent: (@MainActor @Sendable (Event) -> Void)? = nil
+            onEvent: (@MainActor @Sendable (Event) -> Void)? = nil,
+            onDeferred: (@MainActor @Sendable (String) -> Void)? = nil
         ) {
             self.postUpdate = postUpdate
             self.tagPrefix = tagPrefix
@@ -132,6 +135,7 @@ public final class AppUpdater {
             self.autoInstall = autoInstall
             self.safeToExit = safeToExit
             self.onEvent = onEvent
+            self.onDeferred = onDeferred
             self.style = style
             self.fallbackNotes = fallbackNotes
             self.repository = repository
@@ -306,10 +310,15 @@ public final class AppUpdater {
         checking = true
         defer { checking = false }
         let channel = configuration.channel()
+        let stateBeforeCheck = state
         let outcome = await evaluate(userInitiated: false)
-        guard !Task.isCancelled, !isInstalling, !isBusyUpdating, configuration.channel() == channel,
+        guard !Task.isCancelled, !isInstalling, !isBusyUpdating, state == stateBeforeCheck, configuration.channel() == channel,
               configuration.busyReason() == nil, shouldPresent() else { return nil }
         if case let .available(release) = outcome, !offeredVersions.contains(release.version) {
+            if case let .ready(version) = state {
+                guard ReleaseInfo.isNewer(release.version, than: version) else { return outcome }
+                discardHeld()
+            }
             rememberOffer(release)
             offer(release)
         }
@@ -320,10 +329,10 @@ public final class AppUpdater {
         offeredVersions.insert(release.version)
     }
 
-    /// A download is running or finished and waiting for the restart click.
+    /// A download or restart in flight owns the current update.
     private var isBusyUpdating: Bool {
-        switch state { case .updating, .ready: true
-        case .idle, .available, .failed: false }
+        if case .updating = state { return true }
+        return applyTask != nil
     }
 
     /// For a "Check for Updates…" menu item: always checks. A found update downloads at once (any channel); "Up to date"
@@ -364,18 +373,25 @@ public final class AppUpdater {
     /// Installs the downloaded update and relaunches. Does nothing unless the state is `.ready` (or a quit is still waiting,
     /// in which case it asks again).
     public func restartToUpdate() {
+        guard case let .ready(version) = state, applyTask == nil else { return }
+        if let reason = configuration.busyReason() {
+            configuration.onDeferred?(reason)
+            return
+        }
         if pendingRelaunch?.helper != nil { Self.requestQuit(); return }
-        guard case let .ready(version) = state, let prepared = held, applyTask == nil else { return }
-        // The host got busy since the download finished: stay ready and try again on the next click.
-        if let reason = configuration.busyReason() { Self.log.info("restart held back: \(reason, privacy: .public)"); return }
+        guard let prepared = held else { return }
         held = nil
         applyTask = Task { [weak self] in
             guard let self else { return }
             defer { self.applyTask = nil }
             do {
-                try await self.apply(prepared, status: { _ in }, quitPending: { self.state = .ready(version: version) })
+                try await self.apply(prepared, status: { _ in }, quitPending: { self.state = .ready(version: version) },
+                                     keepStagedOnDeferral: true)
             } catch is CancellationError {
                 self.state = .idle
+            } catch let error as UpdateInstaller.Failure where error.isDeferral {
+                self.held = prepared
+                self.configuration.onDeferred?(error.message)
             } catch {
                 self.failureVisible = true
                 if Self.countsAgainstRelease(error) { self.recordFailure(of: version) }
@@ -387,6 +403,10 @@ public final class AppUpdater {
     /// Starts again after "Update failed. Retry".
     public func retry() {
         guard case .failed = state else { return }
+        if let reason = configuration.busyReason() {
+            configuration.onDeferred?(reason)
+            return
+        }
         defaults.removeObject(forKey: Keys.failed)
         if let release = currentRelease {
             startStaging(release, visibleFailure: true)
@@ -443,6 +463,13 @@ public final class AppUpdater {
     func startStaging(_ release: ReleaseInfo, visibleFailure: Bool) {
         guard stageTask == nil else { return }
         currentRelease = release
+        if let reason = configuration.busyReason() {
+            if visibleFailure {
+                state = .available(version: release.version)
+                configuration.onDeferred?(reason)
+            }
+            return
+        }
         failureVisible = visibleFailure
         state = .updating(version: release.version)
         stageTask = Task { [weak self] in
@@ -453,15 +480,14 @@ public final class AppUpdater {
                 self.state = .ready(version: release.version)
             } catch is CancellationError {
                 self.state = .idle
+            } catch let error as UpdateInstaller.Failure where error.isDeferral {
+                self.state = .available(version: release.version)
+                if visibleFailure { self.configuration.onDeferred?(error.message) }
             } catch {
-                // Only a release that failed counts against it. A busy app, another updater or no network is just a later try.
+                // Network failures can be retried without counting against the release.
                 if Self.countsAgainstRelease(error) { self.recordFailure(of: release.version) }
                 Self.log.error("update to \(release.version, privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
-                if !self.failureVisible, (error as? UpdateInstaller.Failure)?.isDeferral == true {
-                    self.state = .idle
-                } else {
-                    self.state = .failed(message: error.localizedDescription)
-                }
+                self.state = .failed(message: error.localizedDescription)
             }
         }
     }
@@ -753,7 +779,7 @@ public final class AppUpdater {
         case let .updating(version):
             return PillContent(indicator: .spinner, text: "Updating", hoverText: "Installing v\(version)", clickable: false)
         case .ready:
-            return PillContent(indicator: .dot, text: "Restart", hoverText: nil, clickable: true)
+            return PillContent(indicator: .dot, text: "Restart to Update", hoverText: nil, clickable: true)
         case .available:
             return PillContent(indicator: .dot, text: "Update", hoverText: nil, clickable: true)
         case .failed where failureVisible:
@@ -834,7 +860,7 @@ public final class AppUpdater {
             throw CancellationError()
         } catch {
             decision = .none
-            emit(.failed, release, error: error.localizedDescription)
+            emitUpdateError(error, release: release)
             throw error
         }
     }
@@ -860,7 +886,7 @@ public final class AppUpdater {
             throw CancellationError()
         } catch {
             decision = .none
-            emit(.failed, release, error: error.localizedDescription)
+            emitUpdateError(error, release: release)
             throw error
         }
     }
@@ -869,16 +895,22 @@ public final class AppUpdater {
     func apply(
         _ prepared: Prepared,
         status: @escaping @MainActor (String) -> Void,
-        quitPending: @escaping @MainActor () -> Void = {}
+        quitPending: @escaping @MainActor () -> Void = {},
+        keepStagedOnDeferral: Bool = false
     ) async throws {
         decision = .installing
         do {
-            try await performApply(prepared, status: status, quitPending: quitPending)
+            try await performApply(prepared, status: status, quitPending: quitPending, keepStagedOnDeferral: keepStagedOnDeferral)
         } catch {
             decision = .none
-            if !(error is CancellationError) { emit(.failed, prepared.release, error: error.localizedDescription) }
+            if !(error is CancellationError) { emitUpdateError(error, release: prepared.release) }
             throw error
         }
+    }
+
+    private func emitUpdateError(_ error: Error, release: ReleaseInfo) {
+        let deferred = (error as? UpdateInstaller.Failure)?.isDeferral == true
+        emit(deferred ? .deferred : .failed, release, error: error.localizedDescription)
     }
 
     private func performStage(_ release: ReleaseInfo, progress: @escaping @MainActor (Double) -> Void) async throws -> Prepared {
@@ -891,10 +923,9 @@ public final class AppUpdater {
             Task { @MainActor in progress(fraction) }
         }
         let result = Prepared(staged: prepared.staged, workDirectory: prepared.workDirectory, lease: prepared.lease, release: release)
-        // The download can take minutes; the app may have started something since.
+        // A verified download can wait while the host works. The swap checks the host again.
         do {
             try Task.checkCancellation()
-            if let reason = configuration.busyReason() { throw UpdateInstaller.Failure(message: reason, isDeferral: true) }
         } catch {
             Self.cleanUp(result)
             throw error
@@ -906,20 +937,23 @@ public final class AppUpdater {
     private func performApply(
         _ prepared: Prepared,
         status: @escaping @MainActor (String) -> Void,
-        quitPending: @escaping @MainActor () -> Void
+        quitPending: @escaping @MainActor () -> Void,
+        keepStagedOnDeferral: Bool = false
     ) async throws {
         let release = prepared.release
         let destination = configuration.appURL
         let configuration = configuration
         isInstalling = true
         var finishedHandOff = false
+        var retainStage = false
         defer {
             if !finishedHandOff { isInstalling = false }
-            Self.cleanUp(prepared)
+            if !retainStage { Self.cleanUp(prepared) }
         }
         // The app may have started something since the download.
         try Task.checkCancellation()
         if let reason = configuration.busyReason() {
+            retainStage = keepStagedOnDeferral
             throw UpdateInstaller.Failure(message: reason, isDeferral: true)
         }
         try Task.checkCancellation()

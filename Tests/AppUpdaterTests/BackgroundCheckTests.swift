@@ -64,6 +64,21 @@ private final class BackgroundChannel: @unchecked Sendable {
         let count = await feed.count()
         XCTAssertNil(busy); XCTAssertNil(inactive); XCTAssertEqual(count, 0)
     }
+
+    func testBackgroundCheckOffersANewerReleaseThanTheStagedOne() async {
+        let feed = Feed(), updater = make(feed)
+        updater.state = .ready(version: "2.2.0")
+        var offers: [String] = []
+        await feed.set("2.1.0")
+        _ = await updater.checkInBackground { offers.append($0.version) }
+        await feed.set("2.2.0")
+        _ = await updater.checkInBackground { offers.append($0.version) }
+        XCTAssertEqual(updater.state, .ready(version: "2.2.0"))
+        XCTAssertTrue(offers.isEmpty)
+        await feed.set("2.3.0")
+        _ = await updater.checkInBackground { offers.append($0.version) }
+        XCTAssertEqual(offers, ["2.3.0"])
+    }
     func testStateChangesDuringFetchDoNotConsumeTheOffer() async {
         for fault in ["busy", "inactive", "cancel"] {
             let feed = Feed(), state = State(), updater = make(feed, state: state)
