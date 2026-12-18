@@ -131,6 +131,8 @@ public final class AppUpdater {
         /// of its own up). Asked while the launch waits for the host window; never true in that time, the window stays
         /// closed and the host's notice (or the pill) remains. Nil means always.
         public var canPresentWhatsNew: (@MainActor @Sendable () -> Bool)?
+        /// How long an offered or ready update waits, from when it was first offered, before `prompt.isEscalated`.
+        public var escalationDelay: TimeInterval = 3 * 24 * 60 * 60
 
         public init(
             repository: String,
@@ -247,6 +249,14 @@ public final class AppUpdater {
 
     private let observed = Observed()
 
+    /// What a host-drawn control shows (`presentation: .host`): a toolbar chip, a popover row, a dot on an icon.
+    /// Background downloads stay invisible; a download someone asked for shows progress. Kept current in either presentation.
+    public let prompt: UpdatePrompt
+    /// Called after `prompt` changes, for hosts that draw outside SwiftUI.
+    public var onPromptChange: (@MainActor () -> Void)? {
+        didSet { prompt.onChange = { [weak self] in self?.onPromptChange?() } }
+    }
+
     /// Where the update stands. SwiftUI can observe it directly, or AppKit can use `onStateChange`.
     public internal(set) var state: State {
         get { observed.state }
@@ -319,7 +329,11 @@ public final class AppUpdater {
     /// A failure is only drawn when a person asked for the check or the retry.
     private var failureVisible: Bool {
         get { observed.failureVisible }
-        set { observed.failureVisible = newValue }
+        set {
+            guard newValue != observed.failureVisible else { return }
+            observed.failureVisible = newValue
+            syncPrompt()
+        }
     }
 
     // MARK: - Host-drawn status (observable)
@@ -365,12 +379,15 @@ public final class AppUpdater {
     public init(_ configuration: Configuration, defaults: UserDefaults = .standard) {
         self.configuration = configuration
         self.defaults = defaults
+        prompt = UpdatePrompt(appName: configuration.displayName, defaults: defaults,
+                              escalationDelay: configuration.escalationDelay)
         self.notesCache = NotesCache(bundleIdentifier: configuration.bundleIdentifier)
         self.fetch = { url in
             try await ReleaseFetcher.fetch(url, assetName: configuration.assetName,
                 userAgent: "\(configuration.bundleIdentifier)/\(configuration.currentVersion)",
                 tagPrefix: configuration.tagPrefix)
         }
+        prompt.onPrimary = { [weak self] in self?.performPrimaryAction() }
         pill.anchorView = { [weak self] in self?.hostView }
         pill.accent = { [weak self] in self?.configuration.style.accentColor ?? .controlAccentColor }
         pill.onClick = { [weak self] in self?.performPrimaryAction() }
@@ -601,7 +618,9 @@ public final class AppUpdater {
     public func restartToUpdate() {
         // A busy host holds the click (and says why) before anything else, but only when there is something to restart.
         var restartable = pendingRelaunch?.helper != nil
-        if case .ready = state, held != nil, applyTask == nil { restartable = true }
+        // A ready state with no install running is restartable even before `held` is set (a host preview of the
+        // control), so a busy host still explains the hold instead of ignoring the click.
+        if case .ready = state, applyTask == nil { restartable = true }
         if restartable, let reason = configuration.busyReason() {
             holdReason = reason
             configuration.onDeferred?(reason)
@@ -734,8 +753,10 @@ public final class AppUpdater {
             do {
                 self.held = try await self.stage(release, progress: { [weak self] fraction in
                     guard let self, case .updating = self.state else { return }
+                    let percentChanged = Int(fraction * 100) != Int((self.observed.progress ?? -1) * 100)
                     self.observed.progress = fraction
                     self.pill.setProgress(fraction)
+                    if percentChanged { self.syncPrompt() }
                 })
                 self.automaticSchedule?.downloadFinished()
                 self.state = .ready(version: release.version)
@@ -1224,11 +1245,26 @@ public final class AppUpdater {
     // MARK: - Pill
 
     private func refreshPill() {
+        syncPrompt()
         // A host-drawn presentation never puts up the panel, so there is no hover peek or popover either.
         guard configuration.presentation == .pill else { pill.set(nil); return }
         let content = pillContent()
         let hidden = content.map { $0.clickable && !Self.isWhatsNew($0) && (!showsFloatingActions || hiddenState == state) } ?? false
         pill.set(hidden ? nil : content)
+    }
+
+    /// Mirrors the state into `prompt`. A download shows only when a person asked for it.
+    private func syncPrompt() {
+        let phase: UpdatePrompt.Phase = switch state {
+        case let .updating(version): failureVisible ? .downloading(version: version, progress: observed.progress) : .none
+        case let .ready(version) where applyTask != nil && holdReason == nil: .installing(version: version)
+        case let .ready(version): .ready(version: version)
+        case let .available(version): .available(version: version)
+        case let .failed(message) where failureVisible: .failed(message: message)
+        case .failed, .idle: observed.notice != nil ? .upToDate : .none
+        }
+        prompt.apply(phase: phase, holdReason: holdReason, highlights: UpdatePrompt.highlights(fromNotes: currentRelease?.notes),
+                     installsOnQuit: installsOnQuit, critical: false)
     }
 
     private var canShowWhatsNewPill: Bool {
